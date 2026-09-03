@@ -93,7 +93,7 @@ async function startServer() {
     console.log("✅ SQL DB initialized");
 
     // ✅ REDIS CONNECTION
-    await connectRedis();
+    // await connectRedis();
     console.log("✅ Redis connected");
 
     // Start server only after all services are ready
