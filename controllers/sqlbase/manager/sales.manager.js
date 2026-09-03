@@ -3027,16 +3027,27 @@ exports.approveQuotation = async (req, res) => {
     // =========================
     // 6. CLIENT + BRANCH
     // =========================
-    const client = await Client.findByPk(quotation.client_id, { transaction: t });
-    const branch = await Branch.findByPk(quotation.branch_id, { transaction: t });
+const client = await Client.findByPk(quotation.client_id, {
+  transaction: t,
+});
 
-    if (!client || !branch) {
-      await t.rollback();
-      return res.status(404).json({
-        success: false,
-        error: "Client or Branch not found",
-      });
-    }
+const branch = await Branch.findByPk(quotation.branch_id, {
+  transaction: t,
+});
+
+// DEBUG: Check client and branch data
+console.log("QUOTATION BRANCH ID:", quotation.branch_id);
+console.log("QUOTATION CLIENT ID:", quotation.client_id);
+console.log("BRANCH DATA:", branch?.toJSON());
+console.log("CLIENT DATA:", client?.toJSON());
+
+if (!client || !branch) {
+  await t.rollback();
+  return res.status(404).json({
+    success: false,
+    error: "Client or Branch not found",
+  });
+}
 
     // =========================
     // 7. FIND OR CREATE INVOICE
@@ -3131,22 +3142,56 @@ exports.approveQuotation = async (req, res) => {
       // =========================
       // CLIENT LEDGER
       // =========================
-     const isBranchTransfer =
-  quotation.is_branch_transfer == true ||
-  quotation.is_branch_transfer == 1 ||
-  quotation.is_branch_transfer == "1" ||
-  quotation.is_branch_transfer === "true";
-      // await ClientLedger.create(
-      //   {
-      //     client_id: quotation.client_id,
-      //     branch_id: quotation.branch_id,
-      //     type: isBranchTransfer ? "TRANSFER" : "SALE",
-      //     amount: quotation.total_amount,
-      //     invoice_no: `INV-${quotation.quotation_no}`,
-      //     remark: "Invoice",
-      //   },
-      //   { transaction: t }
-      // );
+// =========================
+// CLIENT LEDGER
+// =========================
+
+
+// Create client ledger entry using EXISTING client & branch
+// =========================
+// CLIENT LEDGER
+// =========================
+
+const existingClient = await Client.findByPk(
+  quotation.client_id,
+  { transaction: t }
+);
+
+const existingBranch = await Branch.findByPk(
+  quotation.branch_id,
+  { transaction: t }
+);
+
+if (!existingClient) {
+  throw new Error(`Client not found: ${quotation.client_id}`);
+}
+
+if (!existingBranch) {
+  throw new Error(`Branch not found: ${quotation.branch_id}`);
+}
+
+const existingLedger = await ClientLedger.findOne({
+  where: {
+    client_id: existingClient.id,
+    invoice_no: invoice.invoice_no,
+  },
+  transaction: t,
+});
+
+if (!existingLedger) {
+  await ClientLedger.create(
+    {
+      client_id: existingClient.id,
+      branch_id: existingBranch.id,
+      type: "SALE",
+      amount: Number(quotation.total_amount),
+      invoice_no: invoice.invoice_no,
+      remark: "Invoice generated from quotation",
+    },
+    { transaction: t }
+  );
+}
+
 
       invoice.status = "final";
       await invoice.save({ transaction: t });

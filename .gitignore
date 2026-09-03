@@ -15,3 +15,4 @@ coverage/
 .idea/
 
 .DS_Store
+pg_restore --verbose --no-owner --no-acl -d "postgresql://postgres.ihnnsbbpdxavhknnbebh:zl2EHvV8xQNW9c7i@aws-1-ap-south-1.pooler.supabase.com:5432/postgres" "C:\supabse\db_cluster-05-08-2026@00-45-35.backup"
