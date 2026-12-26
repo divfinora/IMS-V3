@@ -1,4 +1,4 @@
-const { Op } = require("sequelize");
+const { Op, QueryTypes } = require("sequelize");
 
 const {
   sequelize,
@@ -433,35 +433,444 @@ async function getDoc(Model, req, transaction) {
 
 
 // Approve Quotation
-exports.approveQuotation = api(async (req, res) => {
-  const quotation = await sequelize.transaction(
-    async (transaction) => {
+/* =====================================================
+   APPROVE QUOTATION + AUTO CREATE SALES ORDER
+===================================================== */
 
-      const qt = await getDoc(
-        Quotation,
-        req,
-        transaction
-      );
+exports.approveQuotation = api(
+  async (req, res, branch_id) => {
 
-      check(
-        qt.status === "pending",
-        "Quotation is not pending",
-        409
-      );
+    const result = await sequelize.transaction(
+      async (transaction) => {
 
-      return qt.update(
-        {
-          status: "approved",
-          approved_by: req.user.id,
-          approved_at: new Date(),
-        },
-        { transaction }
-      );
-    }
-  );
+        const qt = await getDoc(
+          Quotation,
+          req,
+          transaction
+        );
 
-  return res.json({ quotation });
-});
+
+        check(
+          ["pending", "approved"].includes(qt.status),
+          "Quotation cannot be approved",
+          409
+        );
+
+
+        // Check existing Sales Order
+
+        const [existingSO] = await sequelize.query(
+          `
+          SELECT *
+
+          FROM public.v3_sales_orders
+
+          WHERE quotation_id = :quotation_id
+
+          AND branch_id = :branch_id
+
+          LIMIT 1
+          `,
+          {
+            replacements: {
+              quotation_id: qt.id,
+              branch_id,
+            },
+
+            type: QueryTypes.SELECT,
+
+            transaction,
+          }
+        );
+
+
+        if (existingSO) {
+
+          check(
+            qt.status === "approved",
+            "Quotation and sales order status conflict",
+            409
+          );
+
+          return {
+            quotation: qt,
+            sales_order: existingSO,
+            created: false,
+          };
+        }
+
+
+        // Validate quotation items
+
+        const data = qt.v3_data;
+
+        check(
+          data &&
+          Array.isArray(data.items) &&
+          data.items.length > 0,
+          "Quotation items not found"
+        );
+
+
+        // Check customer
+
+        const client = await Client.findOne({
+
+          where: {
+            id: qt.client_id,
+            branch_id,
+            client_type: "CUSTOMER",
+          },
+
+          transaction,
+        });
+
+
+        check(
+          client,
+          "Customer not found",
+          404
+        );
+
+
+        // Approve quotation
+
+        if (qt.status === "pending") {
+
+          await qt.update(
+            {
+              status: "approved",
+              approved_by: req.user.id,
+              approved_at: new Date(),
+            },
+            {
+              transaction,
+            }
+          );
+        }
+
+
+        // Generate Sales Order Number
+
+        const [sequence] = await sequelize.query(
+          `
+          SELECT nextval(
+            'public.v3_so_seq'
+          ) AS number
+          `,
+          {
+            type: QueryTypes.SELECT,
+            transaction,
+          }
+        );
+
+
+        const so_number =
+          `SO-${branch_id}-` +
+          String(sequence.number).padStart(4, "0");
+
+
+        // Create Sales Order
+
+        const [salesOrder] = await sequelize.query(
+          `
+          INSERT INTO public.v3_sales_orders (
+
+            so_number,
+            quotation_id,
+            client_id,
+            branch_id,
+
+            customer_po_number,
+
+            billing_address,
+            shipping_address,
+
+            subtotal,
+            gst_amount,
+            total_amount,
+
+            status,
+            created_by
+
+          )
+
+          VALUES (
+
+            :so_number,
+            :quotation_id,
+            :client_id,
+            :branch_id,
+
+            :customer_po_number,
+
+            :billing_address,
+            :shipping_address,
+
+            :subtotal,
+            :gst_amount,
+            :total_amount,
+
+            'pending',
+            :created_by
+
+          )
+
+          RETURNING *
+          `,
+          {
+            replacements: {
+
+              so_number,
+
+              quotation_id: qt.id,
+
+              client_id: qt.client_id,
+
+              branch_id,
+
+              customer_po_number:
+                client.po_number || null,
+
+              billing_address:
+                data.client?.address ||
+                client.address ||
+                null,
+
+              shipping_address:
+                data.client?.address ||
+                client.address ||
+                null,
+
+              subtotal: data.subtotal,
+
+              gst_amount: data.gst_amount,
+
+              total_amount: data.total,
+
+              created_by: req.user.id,
+            },
+
+            type: QueryTypes.SELECT,
+
+            transaction,
+          }
+        );
+
+
+        // Copy all quotation items into Sales Order
+
+        for (const item of data.items) {
+
+          await sequelize.query(
+            `
+            INSERT INTO public.v3_sales_order_items (
+
+              sales_order_id,
+              stock_id,
+
+              category,
+              sub_category,
+              product_name,
+
+              item_code,
+              sku,
+              model_no,
+
+              material_grade,
+              color,
+              insulation_sheath,
+
+              type,
+              conductor,
+              core_pair,
+
+              size,
+              voltage_grade,
+              standard_is,
+
+              bundle_size,
+              unit,
+              typical_application,
+
+              brand,
+              hsn,
+              item_description,
+
+              serial_no,
+              batch_no,
+              specification,
+
+              ordered_quantity,
+
+              unit_price,
+              gst_percent,
+              gst_amount,
+
+              subtotal,
+              total_amount
+
+            )
+
+            VALUES (
+
+              :sales_order_id,
+              :stock_id,
+
+              :category,
+              :sub_category,
+              :product_name,
+
+              :item_code,
+              :sku,
+              :model_no,
+
+              :material_grade,
+              :color,
+              :insulation_sheath,
+
+              :type,
+              :conductor,
+              :core_pair,
+
+              :size,
+              :voltage_grade,
+              :standard_is,
+
+              :bundle_size,
+              :unit,
+              :typical_application,
+
+              :brand,
+              :hsn,
+              :item_description,
+
+              :serial_no,
+              :batch_no,
+              CAST(:specification AS JSONB),
+
+              :ordered_quantity,
+
+              :unit_price,
+              :gst_percent,
+              :gst_amount,
+
+              :subtotal,
+              :total_amount
+
+            )
+            `,
+            {
+              replacements: {
+
+                sales_order_id: salesOrder.id,
+
+                stock_id: item.stock_id,
+
+                category: item.category ?? null,
+
+                sub_category:
+                  item.sub_category ?? null,
+
+                product_name: item.product_name,
+
+                item_code: item.item_code ?? null,
+
+                sku: item.sku ?? null,
+
+                model_no: item.model_no ?? null,
+
+                material_grade:
+                  item.material_grade ?? null,
+
+                color: item.color ?? null,
+
+                insulation_sheath:
+                  item.insulation_sheath ?? null,
+
+                type: item.type ?? null,
+
+                conductor: item.conductor ?? null,
+
+                core_pair: item.core_pair ?? null,
+
+                size: item.size ?? null,
+
+                voltage_grade:
+                  item.voltage_grade ?? null,
+
+                standard_is:
+                  item.standard_is ?? null,
+
+                bundle_size:
+                  item.bundle_size ?? null,
+
+                unit: item.unit ?? null,
+
+                typical_application:
+                  item.typical_application ?? null,
+
+                brand: item.brand ?? null,
+
+                hsn: item.hsn ?? null,
+
+                item_description:
+                  item.item_description ?? null,
+
+                serial_no:
+                  item.serial_no ?? null,
+
+                batch_no:
+                  item.batch_no ?? null,
+
+                specification:
+                  JSON.stringify(
+                    item.specification ?? {}
+                  ),
+
+                ordered_quantity: item.quantity,
+
+                unit_price: item.unit_price,
+
+                gst_percent: item.gst_percent,
+
+                gst_amount: item.gst_amount,
+
+                subtotal: item.subtotal,
+
+                total_amount: item.amount,
+              },
+
+              transaction,
+            }
+          );
+        }
+
+
+        return {
+          quotation: qt,
+          sales_order: salesOrder,
+          created: true,
+        };
+
+      }
+    );
+
+
+    return res.status(200).json({
+
+      success: true,
+
+      message: result.created
+        ? "Quotation approved and sales order created"
+        : "Sales order already exists",
+
+      ...result,
+
+    });
+
+  }
+);
 
 
 // Convert Quotation to Invoice
@@ -1073,3 +1482,1472 @@ exports.listClients = api(async (req, res, branch_id) => {
   });
 
 });
+
+/* =====================================================
+   SINGLE SALES ORDER DETAILS
+===================================================== */
+
+exports.getSingleSalesOrder = api(
+  async (req, res, branch_id) => {
+
+    const sales_order_id = id(req.params.id);
+
+
+    const [order] = await sequelize.query(
+      `
+      SELECT
+
+        so.*,
+
+        c.name AS customer_name,
+
+        c.phone AS customer_phone,
+
+        c.email AS customer_email,
+
+        c.client_code,
+
+        c.gst_number,
+
+        q.quotation_no
+
+      FROM public.v3_sales_orders so
+
+      JOIN public.clients c
+
+        ON c.id = so.client_id
+
+        AND c.branch_id = so.branch_id
+
+      JOIN public.quotations q
+
+        ON q.id = so.quotation_id
+
+        AND q.branch_id = so.branch_id
+
+      WHERE so.id = :sales_order_id
+
+      AND so.branch_id = :branch_id
+      `,
+      {
+        replacements: {
+          sales_order_id,
+          branch_id,
+        },
+
+        type: QueryTypes.SELECT,
+      }
+    );
+
+
+    check(
+      order,
+      "Sales order not found",
+      404
+    );
+
+
+    const items = await sequelize.query(
+      `
+      SELECT *
+
+      FROM public.v3_sales_order_items
+
+      WHERE sales_order_id = :sales_order_id
+
+      ORDER BY id ASC
+      `,
+      {
+        replacements: {
+          sales_order_id,
+        },
+
+        type: QueryTypes.SELECT,
+      }
+    );
+
+
+    const packing_lists = await sequelize.query(
+      `
+      SELECT *
+
+      FROM public.v3_packing_lists
+
+      WHERE sales_order_id = :sales_order_id
+
+      AND branch_id = :branch_id
+
+      ORDER BY id DESC
+      `,
+      {
+        replacements: {
+          sales_order_id,
+          branch_id,
+        },
+
+        type: QueryTypes.SELECT,
+      }
+    );
+
+
+    const delivery_challans = await sequelize.query(
+      `
+      SELECT *
+
+      FROM public.v3_delivery_challans
+
+      WHERE sales_order_id = :sales_order_id
+
+      AND branch_id = :branch_id
+
+      ORDER BY id DESC
+      `,
+      {
+        replacements: {
+          sales_order_id,
+          branch_id,
+        },
+
+        type: QueryTypes.SELECT,
+      }
+    );
+
+
+    return res.status(200).json({
+
+      success: true,
+
+      sales_order: {
+
+        ...order,
+
+        completed: [
+          "dispatched",
+          "invoiced",
+        ].includes(order.status),
+
+        items,
+
+        packing_lists,
+
+        delivery_challans,
+
+      },
+
+    });
+
+  }
+);
+
+/* =====================================================
+   SALES ORDER ACTIONS
+
+   confirm
+   hold
+   resume
+   cancel
+===================================================== */
+
+exports.updateSalesOrderStatus = api(
+  async (req, res, branch_id) => {
+
+    const sales_order_id = id(req.params.id);
+
+    const action = String(
+      req.params.action
+    ).toLowerCase();
+
+    const body = req.body || {};
+
+    const allowedActions = [
+      "confirm",
+      "hold",
+      "resume",
+      "cancel",
+    ];
+
+
+    check(
+      allowedActions.includes(action),
+      "Invalid sales order action"
+    );
+
+
+    const result = await sequelize.transaction(
+      async (transaction) => {
+
+        const [order] = await sequelize.query(
+          `
+          SELECT *
+
+          FROM public.v3_sales_orders
+
+          WHERE id = :sales_order_id
+
+          AND branch_id = :branch_id
+
+          FOR UPDATE
+          `,
+          {
+            replacements: {
+              sales_order_id,
+              branch_id,
+            },
+
+            type: QueryTypes.SELECT,
+
+            transaction,
+          }
+        );
+
+
+        check(
+          order,
+          "Sales order not found",
+          404
+        );
+
+
+        let query;
+
+        const replacements = {
+
+          sales_order_id,
+
+          branch_id,
+
+          user_id: req.user.id,
+
+        };
+
+
+        // =============================================
+        // CONFIRM SALES ORDER
+        // =============================================
+
+        if (action === "confirm") {
+
+          check(
+            order.status === "pending",
+            "Only pending orders can be confirmed",
+            409
+          );
+
+
+          query = `
+            UPDATE public.v3_sales_orders
+
+            SET
+
+              status = 'confirmed',
+
+              confirmed_by = :user_id,
+
+              confirmed_at = NOW(),
+
+              customer_po_number =
+                COALESCE(
+                  :customer_po_number,
+                  customer_po_number
+                ),
+
+              shipping_address =
+                COALESCE(
+                  :shipping_address,
+                  shipping_address
+                ),
+
+              billing_address =
+                COALESCE(
+                  :billing_address,
+                  billing_address
+                ),
+
+              payment_terms =
+                COALESCE(
+                  :payment_terms,
+                  payment_terms
+                ),
+
+              place_of_supply =
+                COALESCE(
+                  :place_of_supply,
+                  place_of_supply
+                ),
+
+              expected_delivery_date =
+                COALESCE(
+                  :expected_delivery_date,
+                  expected_delivery_date
+                ),
+
+              remarks =
+                COALESCE(
+                  :remarks,
+                  remarks
+                ),
+
+              updated_at = NOW()
+
+            WHERE id = :sales_order_id
+
+            AND branch_id = :branch_id
+
+            RETURNING *
+          `;
+
+
+          Object.assign(replacements, {
+
+            customer_po_number:
+              body.customer_po_number || null,
+
+            shipping_address:
+              body.shipping_address || null,
+
+            billing_address:
+              body.billing_address || null,
+
+            payment_terms:
+              body.payment_terms || null,
+
+            place_of_supply:
+              body.place_of_supply || null,
+
+            expected_delivery_date:
+              body.expected_delivery_date || null,
+
+            remarks:
+              body.remarks || null,
+
+          });
+
+        }
+
+
+        // =============================================
+        // HOLD SALES ORDER
+        // =============================================
+
+        if (action === "hold") {
+
+          check(
+            [
+              "pending",
+              "confirmed",
+              "partially_packed",
+              "packed",
+              "partially_dispatched",
+            ].includes(order.status),
+
+            "Cannot hold this sales order",
+            409
+          );
+
+
+          check(
+            typeof body.hold_reason === "string" &&
+            body.hold_reason.trim(),
+
+            "Hold reason is required"
+          );
+
+
+          query = `
+            UPDATE public.v3_sales_orders
+
+            SET
+
+              previous_status = status,
+
+              status = 'on_hold',
+
+              hold_reason = :hold_reason,
+
+              updated_at = NOW()
+
+            WHERE id = :sales_order_id
+
+            AND branch_id = :branch_id
+
+            RETURNING *
+          `;
+
+
+          replacements.hold_reason =
+            body.hold_reason.trim();
+
+        }
+
+
+        // =============================================
+        // RESUME SALES ORDER
+        // =============================================
+
+        if (action === "resume") {
+
+          check(
+            order.status === "on_hold" &&
+            order.previous_status,
+
+            "Sales order is not on hold",
+            409
+          );
+
+
+          query = `
+            UPDATE public.v3_sales_orders
+
+            SET
+
+              status = previous_status,
+
+              previous_status = NULL,
+
+              hold_reason = NULL,
+
+              updated_at = NOW()
+
+            WHERE id = :sales_order_id
+
+            AND branch_id = :branch_id
+
+            RETURNING *
+          `;
+
+        }
+
+
+        // =============================================
+        // CANCEL SALES ORDER
+        // =============================================
+
+        if (action === "cancel") {
+
+          check(
+            [
+              "pending",
+              "confirmed",
+              "on_hold",
+              "partially_packed",
+              "packed",
+            ].includes(order.status),
+
+            "Sales order cannot be cancelled",
+            409
+          );
+
+
+          check(
+            typeof body.cancellation_reason === "string" &&
+            body.cancellation_reason.trim(),
+
+            "Cancellation reason required"
+          );
+
+
+          const [dispatched] = await sequelize.query(
+            `
+            SELECT id
+
+            FROM public.v3_sales_order_items
+
+            WHERE sales_order_id = :sales_order_id
+
+            AND dispatched_quantity > 0
+
+            LIMIT 1
+            `,
+            {
+              replacements: {
+                sales_order_id,
+              },
+
+              type: QueryTypes.SELECT,
+
+              transaction,
+            }
+          );
+
+
+          check(
+            !dispatched,
+            "Cannot cancel after dispatch",
+            409
+          );
+
+
+          await sequelize.query(
+            `
+            UPDATE public.v3_packing_lists
+
+            SET
+
+              status = 'cancelled',
+
+              updated_at = NOW()
+
+            WHERE sales_order_id = :sales_order_id
+
+            AND branch_id = :branch_id
+
+            AND status = 'packed'
+            `,
+            {
+              replacements: {
+                sales_order_id,
+                branch_id,
+              },
+
+              transaction,
+            }
+          );
+
+
+          await sequelize.query(
+            `
+            UPDATE public.v3_sales_order_items
+
+            SET
+
+              packed_quantity = 0,
+
+              cancelled_quantity = ordered_quantity,
+
+              updated_at = NOW()
+
+            WHERE sales_order_id = :sales_order_id
+            `,
+            {
+              replacements: {
+                sales_order_id,
+              },
+
+              transaction,
+            }
+          );
+
+
+          query = `
+            UPDATE public.v3_sales_orders
+
+            SET
+
+              status = 'cancelled',
+
+              cancellation_reason =
+                :cancellation_reason,
+
+              previous_status = NULL,
+
+              hold_reason = NULL,
+
+              updated_at = NOW()
+
+            WHERE id = :sales_order_id
+
+            AND branch_id = :branch_id
+
+            RETURNING *
+          `;
+
+
+          replacements.cancellation_reason =
+            body.cancellation_reason.trim();
+
+        }
+
+
+        const [updatedOrder] =
+          await sequelize.query(
+            query,
+            {
+              replacements,
+
+              type: QueryTypes.SELECT,
+
+              transaction,
+            }
+          );
+
+
+        return updatedOrder;
+
+      }
+    );
+
+
+    return res.status(200).json({
+
+      success: true,
+
+      message: "Sales order updated successfully",
+
+      sales_order: result,
+
+    });
+
+  }
+);
+
+/* =====================================================
+   CREATE PACKING LIST
+===================================================== */
+
+exports.createPackingList = api(
+  async (req, res, branch_id) => {
+
+    const sales_order_id = id(req.params.id);
+
+    const {
+      items,
+      request_id,
+      total_packages = 1,
+      remarks,
+    } = req.body || {};
+
+
+    check(
+      typeof request_id === "string" &&
+      request_id.trim() &&
+      request_id.length <= 100,
+
+      "Valid request_id required"
+    );
+
+
+    check(
+      Array.isArray(items) &&
+      items.length > 0 &&
+      items.length <= 500,
+
+      "Packing items required"
+    );
+
+
+    const packageCount = id(total_packages);
+
+
+    const result = await sequelize.transaction(
+      async (transaction) => {
+
+        // Lock Sales Order
+
+        const [order] = await sequelize.query(
+          `
+          SELECT *
+
+          FROM public.v3_sales_orders
+
+          WHERE id = :sales_order_id
+
+          AND branch_id = :branch_id
+
+          FOR UPDATE
+          `,
+          {
+            replacements: {
+              sales_order_id,
+              branch_id,
+            },
+
+            type: QueryTypes.SELECT,
+
+            transaction,
+          }
+        );
+
+
+        check(
+          order,
+          "Sales order not found",
+          404
+        );
+
+
+        check(
+          [
+            "confirmed",
+            "partially_packed",
+            "partially_dispatched",
+          ].includes(order.status),
+
+          "Sales order unavailable for packing",
+          409
+        );
+
+
+        // Duplicate packing prevention
+
+        const [existing] = await sequelize.query(
+          `
+          SELECT id
+
+          FROM public.v3_packing_lists
+
+          WHERE sales_order_id = :sales_order_id
+
+          AND request_id = :request_id
+          `,
+          {
+            replacements: {
+
+              sales_order_id,
+
+              request_id: request_id.trim(),
+            },
+
+            type: QueryTypes.SELECT,
+
+            transaction,
+          }
+        );
+
+
+        check(
+          !existing,
+          "Packing request already exists",
+          409
+        );
+
+
+        // Generate Packing Number
+
+        const [sequence] = await sequelize.query(
+          `
+          SELECT nextval(
+            'public.v3_packing_seq'
+          ) AS number
+          `,
+          {
+            type: QueryTypes.SELECT,
+            transaction,
+          }
+        );
+
+
+        const packing_number =
+          `PL-${branch_id}-` +
+          String(sequence.number).padStart(4, "0");
+
+
+        // Create Packing List
+
+        const [packing] = await sequelize.query(
+          `
+          INSERT INTO public.v3_packing_lists (
+
+            packing_number,
+
+            sales_order_id,
+
+            branch_id,
+
+            client_id,
+
+            total_packages,
+
+            packed_by,
+
+            remarks,
+
+            request_id,
+
+            status
+
+          )
+
+          VALUES (
+
+            :packing_number,
+
+            :sales_order_id,
+
+            :branch_id,
+
+            :client_id,
+
+            :total_packages,
+
+            :packed_by,
+
+            :remarks,
+
+            :request_id,
+
+            'packed'
+
+          )
+
+          RETURNING *
+          `,
+          {
+            replacements: {
+
+              packing_number,
+
+              sales_order_id,
+
+              branch_id,
+
+              client_id: order.client_id,
+
+              total_packages: packageCount,
+
+              packed_by: req.user.id,
+
+              remarks: remarks || null,
+
+              request_id: request_id.trim(),
+            },
+
+            type: QueryTypes.SELECT,
+
+            transaction,
+          }
+        );
+
+
+        const packedItems = [];
+
+
+        // Process each packing item
+
+        for (const item of items) {
+
+          const stock_id = id(item?.stock_id);
+
+          const quantity = id(item?.quantity);
+
+
+          const [product] = await sequelize.query(
+            `
+            SELECT *
+
+            FROM public.v3_sales_order_items
+
+            WHERE sales_order_id = :sales_order_id
+
+            AND stock_id = :stock_id
+
+            FOR UPDATE
+            `,
+            {
+              replacements: {
+
+                sales_order_id,
+
+                stock_id,
+              },
+
+              type: QueryTypes.SELECT,
+
+              transaction,
+            }
+          );
+
+
+          check(
+            product,
+            "Product not found in sales order",
+            404
+          );
+
+
+          check(
+            quantity <=
+              Number(product.pending_packing_quantity),
+
+            "Only " +
+              product.pending_packing_quantity +
+              " quantity remaining for " +
+              product.product_name,
+
+            409
+          );
+
+
+          // Create packing item
+
+          const [packedItem] =
+            await sequelize.query(
+              `
+              INSERT INTO public.v3_packing_list_items (
+
+                packing_list_id,
+
+                sales_order_item_id,
+
+                stock_id,
+
+                product_name,
+
+                package_number,
+
+                batch_no,
+
+                serial_no,
+
+                quantity,
+
+                unit
+
+              )
+
+              VALUES (
+
+                :packing_list_id,
+
+                :sales_order_item_id,
+
+                :stock_id,
+
+                :product_name,
+
+                :package_number,
+
+                :batch_no,
+
+                :serial_no,
+
+                :quantity,
+
+                :unit
+
+              )
+
+              RETURNING *
+              `,
+              {
+                replacements: {
+
+                  packing_list_id: packing.id,
+
+                  sales_order_item_id: product.id,
+
+                  stock_id,
+
+                  product_name:
+                    product.product_name,
+
+                  package_number:
+                    item.package_number || null,
+
+                  batch_no:
+                    item.batch_no ||
+                    product.batch_no ||
+                    null,
+
+                  serial_no:
+                    product.serial_no || null,
+
+                  quantity,
+
+                  unit: product.unit || null,
+
+                },
+
+                type: QueryTypes.SELECT,
+
+                transaction,
+              }
+            );
+
+
+          // Update Sales Order packed quantity
+
+          await sequelize.query(
+            `
+            UPDATE public.v3_sales_order_items
+
+            SET
+
+              packed_quantity =
+                packed_quantity + :quantity,
+
+              updated_at = NOW()
+
+            WHERE id = :item_id
+            `,
+            {
+              replacements: {
+
+                quantity,
+
+                item_id: product.id,
+              },
+
+              transaction,
+            }
+          );
+
+
+          packedItems.push(packedItem);
+
+        }
+
+
+        // Check remaining packing quantity
+
+        const [summary] = await sequelize.query(
+          `
+          SELECT
+
+            COUNT(*) FILTER (
+              WHERE pending_packing_quantity > 0
+            ) AS pending_items,
+
+            COUNT(*) FILTER (
+              WHERE dispatched_quantity > 0
+            ) AS dispatched_items
+
+          FROM public.v3_sales_order_items
+
+          WHERE sales_order_id = :sales_order_id
+          `,
+          {
+            replacements: {
+              sales_order_id,
+            },
+
+            type: QueryTypes.SELECT,
+
+            transaction,
+          }
+        );
+
+
+        let status;
+
+        if (Number(summary.dispatched_items) > 0) {
+
+          status = "partially_dispatched";
+
+        } else if (Number(summary.pending_items) === 0) {
+
+          status = "packed";
+
+        } else {
+
+          status = "partially_packed";
+
+        }
+
+
+        // Update SO Status Automatically
+
+        const [updatedOrder] = await sequelize.query(
+          `
+          UPDATE public.v3_sales_orders
+
+          SET
+
+            status = :status,
+
+            updated_at = NOW()
+
+          WHERE id = :sales_order_id
+
+          AND branch_id = :branch_id
+
+          RETURNING *
+          `,
+          {
+            replacements: {
+
+              status,
+
+              sales_order_id,
+
+              branch_id,
+            },
+
+            type: QueryTypes.SELECT,
+
+            transaction,
+          }
+        );
+
+
+        return {
+
+          packing_list: packing,
+
+          items: packedItems,
+
+          sales_order: updatedOrder,
+
+        };
+
+      }
+    );
+
+
+    return res.status(201).json({
+
+      success: true,
+
+      message: "Packing list created successfully",
+
+      ...result,
+
+    });
+
+  }
+);
+
+/* =====================================================
+   GET PACKING LISTS
+===================================================== */
+
+exports.getPackingLists = api(
+  async (req, res, branch_id) => {
+
+    const sales_order_id = id(req.params.id);
+
+
+    const packingLists = await sequelize.query(
+      `
+      SELECT
+
+        pl.*,
+
+        so.so_number,
+
+        c.name AS customer_name,
+
+        COALESCE(
+
+          jsonb_agg(
+
+            to_jsonb(pli)
+
+            ORDER BY pli.id
+
+          ) FILTER (
+
+            WHERE pli.id IS NOT NULL
+
+          ),
+
+          '[]'::jsonb
+
+        ) AS items
+
+      FROM public.v3_packing_lists pl
+
+      JOIN public.v3_sales_orders so
+
+        ON so.id = pl.sales_order_id
+
+        AND so.branch_id = pl.branch_id
+
+      JOIN public.clients c
+
+        ON c.id = pl.client_id
+
+        AND c.branch_id = pl.branch_id
+
+      LEFT JOIN public.v3_packing_list_items pli
+
+        ON pli.packing_list_id = pl.id
+
+      WHERE pl.sales_order_id = :sales_order_id
+
+      AND pl.branch_id = :branch_id
+
+      GROUP BY
+
+        pl.id,
+
+        so.so_number,
+
+        c.name
+
+      ORDER BY pl.id DESC
+      `,
+      {
+        replacements: {
+
+          sales_order_id,
+
+          branch_id,
+        },
+
+        type: QueryTypes.SELECT,
+      }
+    );
+
+
+    return res.status(200).json({
+
+      success: true,
+
+      total: packingLists.length,
+
+      packing_lists: packingLists,
+
+    });
+
+  }
+);
+
+/* =====================================================
+   GET ALL SALES ORDERS
+   SEARCH + FILTER + PAGINATION
+===================================================== */
+
+exports.getSalesOrders = api(
+  async (req, res, branch_id) => {
+
+    const status = req.query.status || null;
+
+    const search = String(
+      req.query.search || ""
+    ).trim();
+
+    const page = id(req.query.page || 1);
+
+    const limit = Math.min(
+      id(req.query.limit || 20),
+      100
+    );
+
+    const offset = (page - 1) * limit;
+
+
+    // Allowed Sales Order Status
+
+    const allowedStatuses = [
+      "pending",
+      "confirmed",
+      "on_hold",
+      "partially_packed",
+      "packed",
+      "partially_dispatched",
+      "dispatched",
+      "completed",
+      "invoiced",
+      "cancelled",
+    ];
+
+
+    if (status) {
+
+      check(
+        allowedStatuses.includes(status),
+        "Invalid sales order status"
+      );
+
+    }
+
+
+    // Fetch Sales Orders
+
+    const orders = await sequelize.query(
+      `
+      SELECT
+
+        so.*,
+
+        c.name AS customer_name,
+
+        c.phone AS customer_phone,
+
+        c.email AS customer_email,
+
+        c.client_code,
+
+        c.gst_number,
+
+        q.quotation_no,
+
+
+        CASE
+
+          WHEN so.status IN (
+            'dispatched',
+            'invoiced'
+          )
+
+          THEN TRUE
+
+          ELSE FALSE
+
+        END AS completed,
+
+
+        (
+          SELECT COUNT(*)
+
+          FROM public.v3_sales_order_items i
+
+          WHERE i.sales_order_id = so.id
+
+        ) AS total_products,
+
+
+        (
+          SELECT COUNT(*)
+
+          FROM public.v3_sales_order_items i
+
+          WHERE i.sales_order_id = so.id
+
+          AND i.pending_packing_quantity > 0
+
+        ) AS pending_packing_items,
+
+
+        (
+          SELECT COUNT(*)
+
+          FROM public.v3_sales_order_items i
+
+          WHERE i.sales_order_id = so.id
+
+          AND i.pending_dispatch_quantity > 0
+
+        ) AS pending_dispatch_items,
+
+
+        (
+          SELECT COUNT(*)
+
+          FROM public.v3_packing_lists p
+
+          WHERE p.sales_order_id = so.id
+
+          AND p.status != 'cancelled'
+
+        ) AS total_packing_lists,
+
+
+        (
+          SELECT COUNT(*)
+
+          FROM public.v3_delivery_challans d
+
+          WHERE d.sales_order_id = so.id
+
+        ) AS total_delivery_challans,
+
+
+        COUNT(*) OVER() AS total_records
+
+
+      FROM public.v3_sales_orders so
+
+
+      JOIN public.clients c
+
+        ON c.id = so.client_id
+
+        AND c.branch_id = so.branch_id
+
+
+      JOIN public.quotations q
+
+        ON q.id = so.quotation_id
+
+        AND q.branch_id = so.branch_id
+
+
+      WHERE so.branch_id = :branch_id
+
+
+      AND (
+
+        :status IS NULL
+
+        OR so.status = :status
+
+        OR (
+
+          :status = 'completed'
+
+          AND so.status IN (
+            'dispatched',
+            'invoiced'
+          )
+
+        )
+
+      )
+
+
+      AND (
+
+        so.so_number ILIKE :search
+
+        OR c.name ILIKE :search
+
+        OR c.phone ILIKE :search
+
+        OR c.client_code ILIKE :search
+
+        OR q.quotation_no ILIKE :search
+
+        OR so.customer_po_number ILIKE :search
+
+      )
+
+
+      ORDER BY so.id DESC
+
+      LIMIT :limit
+
+      OFFSET :offset
+      `,
+      {
+        replacements: {
+
+          branch_id,
+
+          status,
+
+          search: "%" + search + "%",
+
+          limit,
+
+          offset,
+
+        },
+
+        type: sequelize.QueryTypes.SELECT,
+
+      }
+    );
+
+
+    // Pagination
+
+    const total = Number(
+      orders[0]?.total_records || 0
+    );
+
+
+    return res.status(200).json({
+
+      success: true,
+
+      message: "Sales orders fetched successfully",
+
+      pagination: {
+
+        total,
+
+        page,
+
+        limit,
+
+        totalPages: Math.ceil(total / limit),
+
+      },
+
+      orders,
+
+    });
+
+  }
+);
