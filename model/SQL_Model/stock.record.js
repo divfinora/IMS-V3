@@ -10,12 +10,68 @@ const Stock = sequelize.define(
       autoIncrement: true,
     },
 
+    /* ================= BASIC DETAILS ================= */
+
     item: {
       type: DataTypes.STRING(255),
       allowNull: false,
     },
 
     category: DataTypes.STRING(255),
+
+    sub_category: DataTypes.STRING(255),
+
+    item_code: DataTypes.STRING(255),
+
+    sku: {
+      type: DataTypes.STRING(255),
+      unique: true,
+    },
+
+    /* ================= PRODUCT PROPERTIES ================= */
+
+    brand: DataTypes.STRING(255),
+
+    model_no: DataTypes.STRING(255),
+
+    serial_no: DataTypes.STRING(255),
+
+    material_grade: DataTypes.STRING(255), // NEW
+
+    color: DataTypes.STRING(255),
+
+    insulation_sheath: DataTypes.STRING(255), // NEW
+
+    type: DataTypes.STRING(255),
+
+    conductor: DataTypes.STRING(255), // NEW
+
+    core_pair: DataTypes.STRING(255), // NEW
+
+    size: DataTypes.STRING(255),
+
+    voltage_grade: DataTypes.STRING(255), // NEW
+
+    standard_is: DataTypes.STRING(255), // NEW
+
+    bundle_size: {
+      type: DataTypes.STRING(255),
+      allowNull: true,
+    },
+
+    unit: {
+      type: DataTypes.STRING(100),
+      defaultValue: "PCS",
+    },
+
+    typical_application: DataTypes.TEXT, // NEW
+
+    item_description: DataTypes.TEXT,
+
+    specification: DataTypes.JSONB,
+
+    /* ================= STOCK DETAILS ================= */
+
     quantity: {
       type: DataTypes.INTEGER,
       allowNull: false,
@@ -31,24 +87,44 @@ const Stock = sequelize.define(
       allowNull: false,
     },
 
-    hsn: DataTypes.STRING(255),
-    grn: DataTypes.STRING(255),
-    batch_no: DataTypes.STRING(255),
-
     aging: {
       type: DataTypes.DOUBLE,
       defaultValue: 0,
     },
+
+    min_stock_level: {
+      type: DataTypes.INTEGER,
+      defaultValue: 0,
+    },
+
+    /* ================= TAX DETAILS ================= */
+
+    hsn: DataTypes.STRING(255),
+
+    gst_percent: {
+      type: DataTypes.DOUBLE,
+      defaultValue: 18,
+    },
+
+    /* ================= PURCHASE DETAILS ================= */
+
+    grn: DataTypes.STRING(255),
+
+    batch_no: DataTypes.STRING(255),
+
+    po_number: {
+      type: DataTypes.STRING(255),
+      defaultValue: "N/A",
+    },
+
+    /* ================= STOCK STATUS ================= */
 
     status: {
       type: DataTypes.ENUM("GOOD", "DAMAGED", "REPAIRABLE"),
       defaultValue: "GOOD",
     },
 
-    po_number: {
-      type: DataTypes.STRING(255),
-      defaultValue: "N/A",
-    },
+    /* ================= OWNERSHIP ================= */
 
     owner_id: {
       type: DataTypes.INTEGER,
@@ -60,50 +136,16 @@ const Stock = sequelize.define(
       allowNull: false,
     },
 
-    sku: {
-      type: DataTypes.STRING(255),
-      unique: true,
-    },
-
-    sub_category: DataTypes.STRING(255),
-    brand: DataTypes.STRING(255),
-    type: DataTypes.STRING(255),
-    size: DataTypes.STRING(255),
-    color: DataTypes.STRING(255),
-
-    bundle_size: {
-      type: DataTypes.STRING(255), // 👈 DB me STRING hai (IMPORTANT)
-      allowNull: true,
-    },
-
-    unit: {
-      type: DataTypes.STRING(100),
-      defaultValue: "PCS",
-    },
-
-    model_no: DataTypes.STRING(255),
-    serial_no: DataTypes.STRING(255),
-
-    item_description: DataTypes.TEXT,
-
-    item_code: DataTypes.STRING(255),
-
-    specification: DataTypes.JSONB,
-
-    gst_percent: {
-      type: DataTypes.DOUBLE,
-      defaultValue: 18,
-    },
+    /* ================= LOCATION ================= */
 
     rack_no: DataTypes.STRING(255),
+
     location: DataTypes.STRING(255),
 
-    min_stock_level: {
-      type: DataTypes.INTEGER,
-      defaultValue: 0,
-    },
+    /* ================= WARRANTY ================= */
 
     expiry_date: DataTypes.DATE,
+
     warranty_months: {
       type: DataTypes.INTEGER,
       defaultValue: 0,

@@ -68,6 +68,80 @@ const User = sequelize.define(
       }
     },
 
+    // =====================================================
+    // V3 EMPLOYEE DETAILS
+    // =====================================================
+
+    employee_code: {
+      type: DataTypes.STRING(100),
+      allowNull: true,
+    },
+
+    designation: {
+      type: DataTypes.STRING(255),
+      allowNull: true,
+    },
+
+    department: {
+      type: DataTypes.STRING(255),
+      allowNull: true,
+    },
+
+    joining_date: {
+      type: DataTypes.DATEONLY,
+      allowNull: true,
+    },
+
+    // =====================================================
+// EMPLOYEE PRIVATE INFORMATION
+// DOB, PAN AND MASKED AADHAAR
+// =====================================================
+
+employee_private: {
+  type: DataTypes.TEXT,
+  allowNull: true,
+},
+
+    // =====================================================
+    // V3 EMPLOYEE RESPONSIBILITIES
+    // =====================================================
+
+    sales: {
+      type: DataTypes.BOOLEAN,
+      allowNull: false,
+      defaultValue: false,
+    },
+
+    purchase: {
+      type: DataTypes.BOOLEAN,
+      allowNull: false,
+      defaultValue: false,
+    },
+
+    inventory: {
+      type: DataTypes.BOOLEAN,
+      allowNull: false,
+      defaultValue: false,
+    },
+
+    // =====================================================
+    // V3 AUDIT DETAILS
+    // =====================================================
+
+    created_by: {
+      type: DataTypes.INTEGER,
+      allowNull: true,
+    },
+
+    updated_by: {
+      type: DataTypes.INTEGER,
+      allowNull: true,
+    },
+
+    // =====================================================
+    // EXISTING FIELDS
+    // =====================================================
+
     is_active: {
       type: DataTypes.BOOLEAN,
       defaultValue: true

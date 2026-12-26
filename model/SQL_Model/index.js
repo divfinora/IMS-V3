@@ -4,6 +4,7 @@ const User = require("./user");
 const Role = require("./role");
 const Stock = require("./stock.record");
 const Branch = require("./branch");
+const Company = require("../SQL_Model/V3MODEL/company");
 const StockMovement = require("./stockmovement");
 const Ledger = require("./ladger");
 
@@ -28,6 +29,7 @@ const InventoryBatch = require("./InventoryBatch");
 const DeliveryChallan = require("./deliveryChallan")(sequelize);
 const DeliveryChallanItem = require("./deliveryChallanItems")(sequelize);
 const BranchBankAccount = require("./BranchBankAccount");
+
 // =====================================================
 // USER
 // =====================================================
@@ -50,6 +52,25 @@ Branch.hasMany(User, {
 User.belongsTo(Branch, {
   foreignKey: "branch_id",
   as: "branch",
+});
+
+
+// =====================================================
+// COMPANY AND BRANCH
+// =====================================================
+
+Company.hasMany(Branch, {
+  foreignKey: "company_id",
+  as: "stores",
+  onDelete: "RESTRICT",
+  onUpdate: "CASCADE",
+});
+
+Branch.belongsTo(Company, {
+  foreignKey: "company_id",
+  as: "company",
+  onDelete: "RESTRICT",
+  onUpdate: "CASCADE",
 });
 
 
@@ -395,6 +416,8 @@ SystemSetting.belongsTo(User, {
   foreignKey: "updated_by",
   as: "updater",
 });
+
+
 // =====================================================
 // DELIVERY CHALLAN
 // =====================================================
@@ -454,6 +477,11 @@ DeliveryChallanItem.belongsTo(DeliveryChallan, {
   as: "deliveryChallan",
 });
 
+
+// =====================================================
+// BRANCH BANK ACCOUNT
+// =====================================================
+
 Branch.hasMany(BranchBankAccount, {
   foreignKey: "branch_id",
   as: "bank_accounts",
@@ -463,6 +491,8 @@ BranchBankAccount.belongsTo(Branch, {
   foreignKey: "branch_id",
   as: "branch",
 });
+
+
 // =====================================================
 // SECURITY ACTIVITY
 // =====================================================
@@ -497,10 +527,15 @@ const initDB = async () => {
 
       // Parent Tables
       await Role.sync();
+
+      await Company.sync();
+
       await Branch.sync();
 
       // Main Tables
       await User.sync();
+
+      await BranchBankAccount.sync();
 
       await Stock.sync();
 
@@ -523,7 +558,9 @@ const initDB = async () => {
       await InvoiceItem.sync();
 
       await DeliveryChallan.sync();
-await DeliveryChallanItem.sync();
+
+      await DeliveryChallanItem.sync();
+
       await BatchTimeline.sync();
 
       await Notification.sync();
@@ -545,22 +582,16 @@ await DeliveryChallanItem.sync();
       console.log(
         "ℹ️ INIT_DB=false, skipping sync"
       );
+
     }
+
+    // =====================================================
+    // DEFAULT ROLES
+    // =====================================================
 
     const roles = [
       "super_admin",
-      "admin",
-      "hr_admin",
-      "stock_manager",
-      "sales_manager",
-      "super_sales_manager",
-      "super_stock_manager",
-      "inventory_manager",
-      "super_inventory_manager",
-      "purchase_manager",
-      "sales_person",
-      "inventory_person",
-      "finance",
+      "employee",
     ];
 
     for (const name of roles) {
@@ -599,7 +630,9 @@ module.exports = {
 
   InventoryBatch,
 
+  Company,
   Branch,
+  BranchBankAccount,
 
   Ledger,
 
@@ -613,9 +646,10 @@ module.exports = {
 
   Invoice,
   InvoiceItem,
-DeliveryChallan,
 
-DeliveryChallanItem,
+  DeliveryChallan,
+  DeliveryChallanItem,
+
   BatchTimeline,
 
   Notification,

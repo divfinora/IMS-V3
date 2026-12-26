@@ -21,7 +21,7 @@ const puppeteer = require("puppeteer");
 // const { invoiceHTML } = require("../../../utils/invoiceHTML");
 const { generateEwayBill } = require("../../../utils/ewayService");
 const { quotationHTML } = require("../../../utils/qt");
-// const { generateGSTInvoicePDF } = require("../../../utils/invoice");
+const { generateGSTInvoicePDF } = require("../../../utils/invoice");
 const { generateIRN } = require("../../../utils/taxproService");
 const { generateEinvoicePayload } = require("../../../utils/einvoicePayload");
 const { getOrSetCache } = require("../../../utils/redis/cache");
@@ -1675,866 +1675,866 @@ function numberToWords(num) {
 
 
 
-async function generateGSTInvoicePDF({
-  branch,
-  invoice,
-  client,
-  items,
-  bankAccount
-}) {
-  return new Promise((resolve, reject) => {
-    try {
-      const PDFDocument = require("pdfkit");
-
-      const doc = new PDFDocument({
-        size: "A4",
-        margin: 20
-      });
-
-      const buffers = [];
-
-      doc.on("data", buffers.push.bind(buffers));
-
-      doc.on("end", () => {
-        resolve(Buffer.concat(buffers));
-      });
-
-      // =====================================================
-      // CONFIG
-      // =====================================================
-
-      const pageWidth = doc.page.width;
-      const usableWidth = pageWidth - 40;
-
-      const startX = 20;
-
-      let y = 20;
-
-      // =====================================================
-      // HELPERS
-      // =====================================================
-
-      const money = (v) =>
-        Number(v || 0).toFixed(2);
-
-      const formatDate = (date) => {
-        const d = new Date(date);
-
-        return `${String(
-          d.getDate()
-        ).padStart(2, "0")}-${String(
-          d.getMonth() + 1
-        ).padStart(2, "0")}-${d.getFullYear()}`;
-      };
-
-      const numberToWords = (
-        amount
-      ) => {
-        return `${money(
-          amount
-        )} Rupees Only`;
-      };
-
-      const drawText = ({
-        text,
-        x,
-        y,
-        width,
-        align = "left",
-        size = 8,
-        font = "Helvetica",
-        color = "black"
-      }) => {
-        doc
-          .font(font)
-          .fontSize(size)
-          .fillColor(color)
-          .text(text || "", x, y, {
-            width,
-            align
-          });
-      };
-
-      const drawCell = ({
-        x,
-        y,
-        width,
-        height,
-        text = "",
-        align = "left",
-        bold = false,
-        bg = null,
-        size = 8
-      }) => {
-        if (bg) {
-          doc
-            .rect(
-              x,
-              y,
-              width,
-              height
-            )
-            .fillAndStroke(
-              bg,
-              "black"
-            );
-        } else {
-          doc
-            .rect(
-              x,
-              y,
-              width,
-              height
-            )
-            .stroke();
-        }
-
-        drawText({
-          text,
-          x: x + 4,
-          y:
-            y +
-            height / 2 -
-            4,
-          width: width - 8,
-          align,
-          size,
-          font: bold
-            ? "Helvetica-Bold"
-            : "Helvetica"
-        });
-      };
-
-      // =====================================================
-      // SAFE DATA FIX
-      // =====================================================
-
-      branch = branch || {};
-      invoice = invoice || {};
-      client = client || {};
-      items = Array.isArray(items)
-        ? items
-        : [];
-
-      const companyName =
-        branch.name ||
-        branch.branch_name ||
-        "COMPANY NAME";
-
-      const companyAddress = [
-        branch.address,
-        branch.city,
-        branch.state,
-        branch.pincode
-      ]
-        .filter(Boolean)
-        .join(", ");
-
-      const companyGST =
-        branch.gst_number ||
-        branch.gst ||
-        branch.gst_no ||
-        "N/A";
-
-      const buyerName =
-        client.name ||
-        client.company_name ||
-        "Buyer";
-
-      const buyerAddress = [
-        client.address,
-        client.city,
-        client.state
-      ]
-        .filter(Boolean)
-        .join(", ");
-
-      // =====================================================
-      // CALCULATIONS
-      // =====================================================
-
-      const subtotal =
-        items.reduce((sum, item) => {
-          return (
-            sum +
-            Number(
-              item.subtotal ||
-                item.amount ||
-                0
-            )
-          );
-        }, 0);
-
-      const gstAmount = Number(
-        invoice.gst_amount || 0
-      );
-
-      const cgst = gstAmount / 2;
-      const sgst = gstAmount / 2;
-
-      const grandTotal = Number(
-        invoice.total_amount ||
-          subtotal + gstAmount
-      );
-
-      // =====================================================
-      // HEADER
-      // =====================================================
-
-      drawText({
-        text: companyName,
-        x: startX,
-        y,
-        width: usableWidth,
-        align: "center",
-        size: 26,
-        font: "Helvetica-Bold",
-        color: "#1D4ED8"
-      });
-
-      y += 32;
-
-      drawText({
-        text: companyAddress,
-        x: startX,
-        y,
-        width: usableWidth,
-        align: "center",
-        size: 8
-      });
-
-      y += 12;
-
-      drawText({
-        text: `GST No : ${companyGST}`,
-        x: startX,
-        y,
-        width: usableWidth,
-        align: "center",
-        size: 9,
-        font: "Helvetica-Bold"
-      });
-
-      y += 18;
-
-      drawText({
-        text: "TAX INVOICE",
-        x: startX,
-        y,
-        width: usableWidth,
-        align: "center",
-        size: 13,
-        font: "Helvetica-Bold"
-      });
-
-      y += 20;
-
-      // =====================================================
-      // TOP SECTION
-      // =====================================================
-
-      const leftWidth =
-        usableWidth / 2;
-
-      const rightWidth =
-        usableWidth / 2;
-
-      const topHeight = 120;
-
-      doc
-        .rect(
-          startX,
-          y,
-          usableWidth,
-          topHeight
-        )
-        .stroke();
-
-      doc
-        .moveTo(
-          startX + leftWidth,
-          y
-        )
-        .lineTo(
-          startX + leftWidth,
-          y + topHeight
-        )
-        .stroke();
-
-      // =====================================================
-      // LEFT SIDE
-      // =====================================================
-
-      drawText({
-        text: companyName,
-        x: startX + 6,
-        y: y + 8,
-        width: leftWidth - 10,
-        size: 10,
-        font: "Helvetica-Bold"
-      });
-
-      drawText({
-        text: `Address : ${companyAddress}`,
-        x: startX + 6,
-        y: y + 25,
-        width: leftWidth - 10
-      });
-
-      drawText({
-        text: `GSTIN : ${companyGST}`,
-        x: startX + 6,
-        y: y + 42,
-        width: leftWidth - 10
-      });
-
-      drawText({
-        text: `Email : ${
-          branch.email || ""
-        }`,
-        x: startX + 6,
-        y: y + 59,
-        width: leftWidth - 10
-      });
-
-      doc
-        .moveTo(
-          startX,
-          y + 76
-        )
-        .lineTo(
-          startX + leftWidth,
-          y + 76
-        )
-        .stroke();
-
-      drawText({
-        text: "BUYER",
-        x: startX + 6,
-        y: y + 82,
-        width: leftWidth - 10,
-        size: 9,
-        font: "Helvetica-Bold"
-      });
-
-      drawText({
-        text: buyerName,
-        x: startX + 6,
-        y: y + 98,
-        width: leftWidth - 10
-      });
-
-      drawText({
-        text: buyerAddress,
-        x: startX + 6,
-        y: y + 112,
-        width: leftWidth - 10
-      });
-
-      // =====================================================
-      // RIGHT SIDE
-      // =====================================================
-
-      const details = [
-        [
-          "Invoice No",
-          invoice.invoice_no || ""
-        ],
-        [
-          "Invoice Date",
-          formatDate(
-            invoice.created_at ||
-              new Date()
-          )
-        ],
-        ["Payment Mode", "RTGS"],
-        [
-          "Quotation No",
-          invoice.quotation_no ||
-            ""
-        ],
-        [
-          "GST No",
-          client.gst_number ||
-            "N/A"
-        ]
-      ];
-
-      const rowH = 24;
-
-      const labelWidth = 110;
-
-      let rightY = y;
-
-      details.forEach((row) => {
-        drawCell({
-          x: startX + leftWidth,
-          y: rightY,
-          width: labelWidth,
-          height: rowH,
-          text: row[0],
-          bold: true,
-          bg: "#F3F4F6"
-        });
-
-        drawCell({
-          x:
-            startX +
-            leftWidth +
-            labelWidth,
-          y: rightY,
-          width:
-            rightWidth -
-            labelWidth,
-          height: rowH,
-          text: row[1]
-        });
-
-        rightY += rowH;
-      });
-
-      y += topHeight + 15;
-
-      // =====================================================
-      // TABLE
-      // =====================================================
-
-      const cols = {
-        sl: 40,
-        desc: 240,
-        hsn: 80,
-        qty: 50,
-        rate: 80,
-        amount: 90
-      };
-
-      const widths = [
-        cols.sl,
-        cols.desc,
-        cols.hsn,
-        cols.qty,
-        cols.rate,
-        cols.amount
-      ];
-
-      const headers = [
-        "SL",
-        "Description",
-        "HSN/SAC",
-        "Qty",
-        "Rate",
-        "Amount"
-      ];
-
-      let currentX = startX;
-
-      headers.forEach(
-        (h, index) => {
-          drawCell({
-            x: currentX,
-            y,
-            width:
-              widths[index],
-            height: 24,
-            text: h,
-            align: "center",
-            bold: true,
-            bg: "#E5E7EB"
-          });
-
-          currentX +=
-            widths[index];
-        }
-      );
-
-      y += 24;
-
-      const minRows = Math.max(
-        5,
-        items.length
-      );
-
-      for (
-        let i = 0;
-        i < minRows;
-        i++
-      ) {
-        const item = items[i] || {};
-
-        const rowData = [
-          i < items.length
-            ? String(i + 1)
-            : "",
-          item.product_name || "",
-          item.hsn || "",
-          item.quantity || "",
-          item.unit_price
-            ? `${money(
-                item.unit_price
-              )}`
-            : "",
-          item.subtotal ||
-          item.amount
-            ? `${money(
-                item.subtotal ||
-                  item.amount
-              )}`
-            : ""
-        ];
-
-        let rowX = startX;
-
-        rowData.forEach(
-          (data, index) => {
-            drawCell({
-              x: rowX,
-              y,
-              width:
-                widths[index],
-              height: 22,
-              text: String(data),
-              align:
-                index === 1
-                  ? "left"
-                  : "center"
-            });
-
-            rowX +=
-              widths[index];
-          }
-        );
-
-        y += 22;
-      }
-
-      // =====================================================
-      // TOTALS
-      // =====================================================
-
-      const totalWidth = 260;
-
-      const totalX =
-        startX +
-        usableWidth -
-        totalWidth;
-
-      const totals = [
-        [
-          "Sub Total",
-          `${money(subtotal)}`
-        ],
-        [
-          "CGST",
-          `${money(cgst)}`
-        ],
-        [
-          "SGST",
-          `${money(sgst)}`
-        ],
-        [
-          "Grand Total",
-          `${money(grandTotal)}`
-        ]
-      ];
-
-      totals.forEach(
-        (row, index) => {
-          drawCell({
-            x: totalX,
-            y,
-            width: 150,
-            height: 24,
-            text: row[0],
-            bold: true,
-            bg:
-              index === 3
-                ? "#E5E7EB"
-                : null
-          });
-
-          drawCell({
-            x: totalX + 150,
-            y,
-            width: 110,
-            height: 24,
-            text: row[1],
-            align: "right",
-            bold: true,
-            bg:
-              index === 3
-                ? "#E5E7EB"
-                : null
-          });
-
-          y += 24;
-        }
-      );
-
-      // =====================================================
-      // AMOUNT WORDS
-      // =====================================================
-
-      drawCell({
-        x: startX,
-        y,
-        width: usableWidth,
-        height: 30,
-        text: `Amount In Words : ${numberToWords(
-          grandTotal
-        )}`
-      });
-
-      y += 30;
-
-      // =====================================================
-      // BANK DETAILS
-      // =====================================================
-
-      const infoHeight = 75;
-
-      doc
-        .rect(
-          startX,
-          y,
-          usableWidth,
-          infoHeight
-        )
-        .stroke();
-
-      doc
-        .moveTo(
-          startX +
-            usableWidth / 2,
-          y
-        )
-        .lineTo(
-          startX +
-            usableWidth / 2,
-          y + infoHeight
-        )
-        .stroke();
-
-      // LEFT
-
-      drawText({
-        text: "Bank Details",
-        x: startX + 6,
-        y: y + 8,
-        width:
-          usableWidth / 2,
-        size: 9,
-        font: "Helvetica-Bold"
-      });
-
-      drawText({
-        text: `Bank : ${
-          bankAccount?.bank_name ||
-          "N/A"
-        }`,
-        x: startX + 6,
-        y: y + 26,
-        width:
-          usableWidth / 2
-      });
-
-      drawText({
-        text: `A/C No : ${
-          bankAccount?.account_number ||
-          "N/A"
-        }`,
-        x: startX + 6,
-        y: y + 42,
-        width:
-          usableWidth / 2
-      });
-
-      drawText({
-        text: `IFSC : ${
-          bankAccount?.ifsc_code ||
-          "N/A"
-        }`,
-        x: startX + 6,
-        y: y + 58,
-        width:
-          usableWidth / 2
-      });
-
-      // RIGHT
-
-      drawText({
-        text: "Tax Summary",
-        x:
-          startX +
-          usableWidth / 2 +
-          6,
-        y: y + 8,
-        width:
-          usableWidth / 2,
-        size: 9,
-        font: "Helvetica-Bold"
-      });
-
-      drawText({
-        text: `CGST : ${money(
-          cgst
-        )}`,
-        x:
-          startX +
-          usableWidth / 2 +
-          6,
-        y: y + 26,
-        width:
-          usableWidth / 2
-      });
-
-      drawText({
-        text: `SGST : ${money(
-          sgst
-        )}`,
-        x:
-          startX +
-          usableWidth / 2 +
-          6,
-        y: y + 42,
-        width:
-          usableWidth / 2
-      });
-
-      drawText({
-        text: `Total GST : ${money(
-          gstAmount
-        )}`,
-        x:
-          startX +
-          usableWidth / 2 +
-          6,
-        y: y + 58,
-        width:
-          usableWidth / 2
-      });
-
-      y += infoHeight;
-
-      // =====================================================
-      // DECLARATION
-      // =====================================================
-
-      const declarationHeight = 70;
-
-      doc
-        .rect(
-          startX,
-          y,
-          usableWidth,
-          declarationHeight
-        )
-        .stroke();
-
-      doc
-        .moveTo(
-          startX +
-            usableWidth / 2,
-          y
-        )
-        .lineTo(
-          startX +
-            usableWidth / 2,
-          y +
-            declarationHeight
-        )
-        .stroke();
-
-      drawText({
-        text: "Declaration",
-        x: startX + 6,
-        y: y + 10,
-        width:
-          usableWidth / 2,
-        size: 8,
-        font: "Helvetica-Bold"
-      });
-
-      drawText({
-        text:
-          "Certified that the particulars given above are true and correct.",
-        x: startX + 6,
-        y: y + 28,
-        width:
-          usableWidth / 2 -
-          12,
-        size: 7
-      });
-
-      drawText({
-        text: `FOR ${companyName.toUpperCase()}`,
-        x:
-          startX +
-          usableWidth / 2,
-        y: y + 15,
-        width:
-          usableWidth / 2,
-        align: "center",
-        size: 10,
-        font: "Helvetica-Bold"
-      });
-
-      doc
-        .moveTo(
-          startX +
-            usableWidth / 2 +
-            60,
-          y + 48
-        )
-        .lineTo(
-          startX +
-            usableWidth / 2 +
-            200,
-          y + 48
-        )
-        .stroke();
-
-      drawText({
-        text:
-          "Authorised Signatory",
-        x:
-          startX +
-          usableWidth / 2,
-        y: y + 52,
-        width:
-          usableWidth / 2,
-        align: "center",
-        size: 8
-      });
-
-      y +=
-        declarationHeight + 10;
-
-      // =====================================================
-      // FOOTER
-      // =====================================================
-
-      drawText({
-        text:
-          "This is a Computer Generated Invoice",
-        x: startX,
-        y,
-        width: usableWidth,
-        align: "center",
-        size: 8,
-        color: "#666"
-      });
-
-      // =====================================================
-      // END
-      // =====================================================
-
-      doc.end();
-
-    } catch (error) {
-      reject(error);
-    }
-  });
-}
+// async function generateGSTInvoicePDF({
+//   branch,
+//   invoice,
+//   client,
+//   items,
+//   bankAccount
+// }) {
+//   return new Promise((resolve, reject) => {
+//     try {
+//       const PDFDocument = require("pdfkit");
+
+//       const doc = new PDFDocument({
+//         size: "A4",
+//         margin: 20
+//       });
+
+//       const buffers = [];
+
+//       doc.on("data", buffers.push.bind(buffers));
+
+//       doc.on("end", () => {
+//         resolve(Buffer.concat(buffers));
+//       });
+
+//       // =====================================================
+//       // CONFIG
+//       // =====================================================
+
+//       const pageWidth = doc.page.width;
+//       const usableWidth = pageWidth - 40;
+
+//       const startX = 20;
+
+//       let y = 20;
+
+//       // =====================================================
+//       // HELPERS
+//       // =====================================================
+
+//       const money = (v) =>
+//         Number(v || 0).toFixed(2);
+
+//       const formatDate = (date) => {
+//         const d = new Date(date);
+
+//         return `${String(
+//           d.getDate()
+//         ).padStart(2, "0")}-${String(
+//           d.getMonth() + 1
+//         ).padStart(2, "0")}-${d.getFullYear()}`;
+//       };
+
+//       const numberToWords = (
+//         amount
+//       ) => {
+//         return `${money(
+//           amount
+//         )} Rupees Only`;
+//       };
+
+//       const drawText = ({
+//         text,
+//         x,
+//         y,
+//         width,
+//         align = "left",
+//         size = 8,
+//         font = "Helvetica",
+//         color = "black"
+//       }) => {
+//         doc
+//           .font(font)
+//           .fontSize(size)
+//           .fillColor(color)
+//           .text(text || "", x, y, {
+//             width,
+//             align
+//           });
+//       };
+
+//       const drawCell = ({
+//         x,
+//         y,
+//         width,
+//         height,
+//         text = "",
+//         align = "left",
+//         bold = false,
+//         bg = null,
+//         size = 8
+//       }) => {
+//         if (bg) {
+//           doc
+//             .rect(
+//               x,
+//               y,
+//               width,
+//               height
+//             )
+//             .fillAndStroke(
+//               bg,
+//               "black"
+//             );
+//         } else {
+//           doc
+//             .rect(
+//               x,
+//               y,
+//               width,
+//               height
+//             )
+//             .stroke();
+//         }
+
+//         drawText({
+//           text,
+//           x: x + 4,
+//           y:
+//             y +
+//             height / 2 -
+//             4,
+//           width: width - 8,
+//           align,
+//           size,
+//           font: bold
+//             ? "Helvetica-Bold"
+//             : "Helvetica"
+//         });
+//       };
+
+//       // =====================================================
+//       // SAFE DATA FIX
+//       // =====================================================
+
+//       branch = branch || {};
+//       invoice = invoice || {};
+//       client = client || {};
+//       items = Array.isArray(items)
+//         ? items
+//         : [];
+
+//       const companyName =
+//         branch.name ||
+//         branch.branch_name ||
+//         "COMPANY NAME";
+
+//       const companyAddress = [
+//         branch.address,
+//         branch.city,
+//         branch.state,
+//         branch.pincode
+//       ]
+//         .filter(Boolean)
+//         .join(", ");
+
+//       const companyGST =
+//         branch.gst_number ||
+//         branch.gst ||
+//         branch.gst_no ||
+//         "N/A";
+
+//       const buyerName =
+//         client.name ||
+//         client.company_name ||
+//         "Buyer";
+
+//       const buyerAddress = [
+//         client.address,
+//         client.city,
+//         client.state
+//       ]
+//         .filter(Boolean)
+//         .join(", ");
+
+//       // =====================================================
+//       // CALCULATIONS
+//       // =====================================================
+
+//       const subtotal =
+//         items.reduce((sum, item) => {
+//           return (
+//             sum +
+//             Number(
+//               item.subtotal ||
+//                 item.amount ||
+//                 0
+//             )
+//           );
+//         }, 0);
+
+//       const gstAmount = Number(
+//         invoice.gst_amount || 0
+//       );
+
+//       const cgst = gstAmount / 2;
+//       const sgst = gstAmount / 2;
+
+//       const grandTotal = Number(
+//         invoice.total_amount ||
+//           subtotal + gstAmount
+//       );
+
+//       // =====================================================
+//       // HEADER
+//       // =====================================================
+
+//       drawText({
+//         text: companyName,
+//         x: startX,
+//         y,
+//         width: usableWidth,
+//         align: "center",
+//         size: 26,
+//         font: "Helvetica-Bold",
+//         color: "#1D4ED8"
+//       });
+
+//       y += 32;
+
+//       drawText({
+//         text: companyAddress,
+//         x: startX,
+//         y,
+//         width: usableWidth,
+//         align: "center",
+//         size: 8
+//       });
+
+//       y += 12;
+
+//       drawText({
+//         text: `GST No : ${companyGST}`,
+//         x: startX,
+//         y,
+//         width: usableWidth,
+//         align: "center",
+//         size: 9,
+//         font: "Helvetica-Bold"
+//       });
+
+//       y += 18;
+
+//       drawText({
+//         text: "TAX INVOICE",
+//         x: startX,
+//         y,
+//         width: usableWidth,
+//         align: "center",
+//         size: 13,
+//         font: "Helvetica-Bold"
+//       });
+
+//       y += 20;
+
+//       // =====================================================
+//       // TOP SECTION
+//       // =====================================================
+
+//       const leftWidth =
+//         usableWidth / 2;
+
+//       const rightWidth =
+//         usableWidth / 2;
+
+//       const topHeight = 120;
+
+//       doc
+//         .rect(
+//           startX,
+//           y,
+//           usableWidth,
+//           topHeight
+//         )
+//         .stroke();
+
+//       doc
+//         .moveTo(
+//           startX + leftWidth,
+//           y
+//         )
+//         .lineTo(
+//           startX + leftWidth,
+//           y + topHeight
+//         )
+//         .stroke();
+
+//       // =====================================================
+//       // LEFT SIDE
+//       // =====================================================
+
+//       drawText({
+//         text: companyName,
+//         x: startX + 6,
+//         y: y + 8,
+//         width: leftWidth - 10,
+//         size: 10,
+//         font: "Helvetica-Bold"
+//       });
+
+//       drawText({
+//         text: `Address : ${companyAddress}`,
+//         x: startX + 6,
+//         y: y + 25,
+//         width: leftWidth - 10
+//       });
+
+//       drawText({
+//         text: `GSTIN : ${companyGST}`,
+//         x: startX + 6,
+//         y: y + 42,
+//         width: leftWidth - 10
+//       });
+
+//       drawText({
+//         text: `Email : ${
+//           branch.email || ""
+//         }`,
+//         x: startX + 6,
+//         y: y + 59,
+//         width: leftWidth - 10
+//       });
+
+//       doc
+//         .moveTo(
+//           startX,
+//           y + 76
+//         )
+//         .lineTo(
+//           startX + leftWidth,
+//           y + 76
+//         )
+//         .stroke();
+
+//       drawText({
+//         text: "BUYER",
+//         x: startX + 6,
+//         y: y + 82,
+//         width: leftWidth - 10,
+//         size: 9,
+//         font: "Helvetica-Bold"
+//       });
+
+//       drawText({
+//         text: buyerName,
+//         x: startX + 6,
+//         y: y + 98,
+//         width: leftWidth - 10
+//       });
+
+//       drawText({
+//         text: buyerAddress,
+//         x: startX + 6,
+//         y: y + 112,
+//         width: leftWidth - 10
+//       });
+
+//       // =====================================================
+//       // RIGHT SIDE
+//       // =====================================================
+
+//       const details = [
+//         [
+//           "Invoice No",
+//           invoice.invoice_no || ""
+//         ],
+//         [
+//           "Invoice Date",
+//           formatDate(
+//             invoice.created_at ||
+//               new Date()
+//           )
+//         ],
+//         ["Payment Mode", "RTGS"],
+//         [
+//           "Quotation No",
+//           invoice.quotation_no ||
+//             ""
+//         ],
+//         [
+//           "GST No",
+//           client.gst_number ||
+//             "N/A"
+//         ]
+//       ];
+
+//       const rowH = 24;
+
+//       const labelWidth = 110;
+
+//       let rightY = y;
+
+//       details.forEach((row) => {
+//         drawCell({
+//           x: startX + leftWidth,
+//           y: rightY,
+//           width: labelWidth,
+//           height: rowH,
+//           text: row[0],
+//           bold: true,
+//           bg: "#F3F4F6"
+//         });
+
+//         drawCell({
+//           x:
+//             startX +
+//             leftWidth +
+//             labelWidth,
+//           y: rightY,
+//           width:
+//             rightWidth -
+//             labelWidth,
+//           height: rowH,
+//           text: row[1]
+//         });
+
+//         rightY += rowH;
+//       });
+
+//       y += topHeight + 15;
+
+//       // =====================================================
+//       // TABLE
+//       // =====================================================
+
+//       const cols = {
+//         sl: 40,
+//         desc: 240,
+//         hsn: 80,
+//         qty: 50,
+//         rate: 80,
+//         amount: 90
+//       };
+
+//       const widths = [
+//         cols.sl,
+//         cols.desc,
+//         cols.hsn,
+//         cols.qty,
+//         cols.rate,
+//         cols.amount
+//       ];
+
+//       const headers = [
+//         "SL",
+//         "Description",
+//         "HSN/SAC",
+//         "Qty",
+//         "Rate",
+//         "Amount"
+//       ];
+
+//       let currentX = startX;
+
+//       headers.forEach(
+//         (h, index) => {
+//           drawCell({
+//             x: currentX,
+//             y,
+//             width:
+//               widths[index],
+//             height: 24,
+//             text: h,
+//             align: "center",
+//             bold: true,
+//             bg: "#E5E7EB"
+//           });
+
+//           currentX +=
+//             widths[index];
+//         }
+//       );
+
+//       y += 24;
+
+//       const minRows = Math.max(
+//         5,
+//         items.length
+//       );
+
+//       for (
+//         let i = 0;
+//         i < minRows;
+//         i++
+//       ) {
+//         const item = items[i] || {};
+
+//         const rowData = [
+//           i < items.length
+//             ? String(i + 1)
+//             : "",
+//           item.product_name || "",
+//           item.hsn || "",
+//           item.quantity || "",
+//           item.unit_price
+//             ? `${money(
+//                 item.unit_price
+//               )}`
+//             : "",
+//           item.subtotal ||
+//           item.amount
+//             ? `${money(
+//                 item.subtotal ||
+//                   item.amount
+//               )}`
+//             : ""
+//         ];
+
+//         let rowX = startX;
+
+//         rowData.forEach(
+//           (data, index) => {
+//             drawCell({
+//               x: rowX,
+//               y,
+//               width:
+//                 widths[index],
+//               height: 22,
+//               text: String(data),
+//               align:
+//                 index === 1
+//                   ? "left"
+//                   : "center"
+//             });
+
+//             rowX +=
+//               widths[index];
+//           }
+//         );
+
+//         y += 22;
+//       }
+
+//       // =====================================================
+//       // TOTALS
+//       // =====================================================
+
+//       const totalWidth = 260;
+
+//       const totalX =
+//         startX +
+//         usableWidth -
+//         totalWidth;
+
+//       const totals = [
+//         [
+//           "Sub Total",
+//           `${money(subtotal)}`
+//         ],
+//         [
+//           "CGST",
+//           `${money(cgst)}`
+//         ],
+//         [
+//           "SGST",
+//           `${money(sgst)}`
+//         ],
+//         [
+//           "Grand Total",
+//           `${money(grandTotal)}`
+//         ]
+//       ];
+
+//       totals.forEach(
+//         (row, index) => {
+//           drawCell({
+//             x: totalX,
+//             y,
+//             width: 150,
+//             height: 24,
+//             text: row[0],
+//             bold: true,
+//             bg:
+//               index === 3
+//                 ? "#E5E7EB"
+//                 : null
+//           });
+
+//           drawCell({
+//             x: totalX + 150,
+//             y,
+//             width: 110,
+//             height: 24,
+//             text: row[1],
+//             align: "right",
+//             bold: true,
+//             bg:
+//               index === 3
+//                 ? "#E5E7EB"
+//                 : null
+//           });
+
+//           y += 24;
+//         }
+//       );
+
+//       // =====================================================
+//       // AMOUNT WORDS
+//       // =====================================================
+
+//       drawCell({
+//         x: startX,
+//         y,
+//         width: usableWidth,
+//         height: 30,
+//         text: `Amount In Words : ${numberToWords(
+//           grandTotal
+//         )}`
+//       });
+
+//       y += 30;
+
+//       // =====================================================
+//       // BANK DETAILS
+//       // =====================================================
+
+//       const infoHeight = 75;
+
+//       doc
+//         .rect(
+//           startX,
+//           y,
+//           usableWidth,
+//           infoHeight
+//         )
+//         .stroke();
+
+//       doc
+//         .moveTo(
+//           startX +
+//             usableWidth / 2,
+//           y
+//         )
+//         .lineTo(
+//           startX +
+//             usableWidth / 2,
+//           y + infoHeight
+//         )
+//         .stroke();
+
+//       // LEFT
+
+//       drawText({
+//         text: "Bank Details",
+//         x: startX + 6,
+//         y: y + 8,
+//         width:
+//           usableWidth / 2,
+//         size: 9,
+//         font: "Helvetica-Bold"
+//       });
+
+//       drawText({
+//         text: `Bank : ${
+//           bankAccount?.bank_name ||
+//           "N/A"
+//         }`,
+//         x: startX + 6,
+//         y: y + 26,
+//         width:
+//           usableWidth / 2
+//       });
+
+//       drawText({
+//         text: `A/C No : ${
+//           bankAccount?.account_number ||
+//           "N/A"
+//         }`,
+//         x: startX + 6,
+//         y: y + 42,
+//         width:
+//           usableWidth / 2
+//       });
+
+//       drawText({
+//         text: `IFSC : ${
+//           bankAccount?.ifsc_code ||
+//           "N/A"
+//         }`,
+//         x: startX + 6,
+//         y: y + 58,
+//         width:
+//           usableWidth / 2
+//       });
+
+//       // RIGHT
+
+//       drawText({
+//         text: "Tax Summary",
+//         x:
+//           startX +
+//           usableWidth / 2 +
+//           6,
+//         y: y + 8,
+//         width:
+//           usableWidth / 2,
+//         size: 9,
+//         font: "Helvetica-Bold"
+//       });
+
+//       drawText({
+//         text: `CGST : ${money(
+//           cgst
+//         )}`,
+//         x:
+//           startX +
+//           usableWidth / 2 +
+//           6,
+//         y: y + 26,
+//         width:
+//           usableWidth / 2
+//       });
+
+//       drawText({
+//         text: `SGST : ${money(
+//           sgst
+//         )}`,
+//         x:
+//           startX +
+//           usableWidth / 2 +
+//           6,
+//         y: y + 42,
+//         width:
+//           usableWidth / 2
+//       });
+
+//       drawText({
+//         text: `Total GST : ${money(
+//           gstAmount
+//         )}`,
+//         x:
+//           startX +
+//           usableWidth / 2 +
+//           6,
+//         y: y + 58,
+//         width:
+//           usableWidth / 2
+//       });
+
+//       y += infoHeight;
+
+//       // =====================================================
+//       // DECLARATION
+//       // =====================================================
+
+//       const declarationHeight = 70;
+
+//       doc
+//         .rect(
+//           startX,
+//           y,
+//           usableWidth,
+//           declarationHeight
+//         )
+//         .stroke();
+
+//       doc
+//         .moveTo(
+//           startX +
+//             usableWidth / 2,
+//           y
+//         )
+//         .lineTo(
+//           startX +
+//             usableWidth / 2,
+//           y +
+//             declarationHeight
+//         )
+//         .stroke();
+
+//       drawText({
+//         text: "Declaration",
+//         x: startX + 6,
+//         y: y + 10,
+//         width:
+//           usableWidth / 2,
+//         size: 8,
+//         font: "Helvetica-Bold"
+//       });
+
+//       drawText({
+//         text:
+//           "Certified that the particulars given above are true and correct.",
+//         x: startX + 6,
+//         y: y + 28,
+//         width:
+//           usableWidth / 2 -
+//           12,
+//         size: 7
+//       });
+
+//       drawText({
+//         text: `FOR ${companyName.toUpperCase()}`,
+//         x:
+//           startX +
+//           usableWidth / 2,
+//         y: y + 15,
+//         width:
+//           usableWidth / 2,
+//         align: "center",
+//         size: 10,
+//         font: "Helvetica-Bold"
+//       });
+
+//       doc
+//         .moveTo(
+//           startX +
+//             usableWidth / 2 +
+//             60,
+//           y + 48
+//         )
+//         .lineTo(
+//           startX +
+//             usableWidth / 2 +
+//             200,
+//           y + 48
+//         )
+//         .stroke();
+
+//       drawText({
+//         text:
+//           "Authorised Signatory",
+//         x:
+//           startX +
+//           usableWidth / 2,
+//         y: y + 52,
+//         width:
+//           usableWidth / 2,
+//         align: "center",
+//         size: 8
+//       });
+
+//       y +=
+//         declarationHeight + 10;
+
+//       // =====================================================
+//       // FOOTER
+//       // =====================================================
+
+//       drawText({
+//         text:
+//           "This is a Computer Generated Invoice",
+//         x: startX,
+//         y,
+//         width: usableWidth,
+//         align: "center",
+//         size: 8,
+//         color: "#666"
+//       });
+
+//       // =====================================================
+//       // END
+//       // =====================================================
+
+//       doc.end();
+
+//     } catch (error) {
+//       reject(error);
+//     }
+//   });
+// }
 
 const generateInvoiceNo = async (quotation_no, branch_id) => {
   const last = await Invoice.findOne({
@@ -5927,17 +5927,62 @@ exports.getItemDashboard = async (req, res) => {
 };
 exports.getInvoicePDF = async (req, res) => {
   try {
+    // =====================================================
+    // IMPORT INVOICE PDF UTILITY
+    // =====================================================
+
+    const generateInvoiceFromUtil = require("../../../utils/invoice");
+
+    if (typeof generateInvoiceFromUtil !== "function") {
+      throw new Error("Invalid invoice PDF utility export");
+    }
+
+    // =====================================================
+    // REQUEST PARAMETERS
+    // =====================================================
+
     const { invoice_no } = req.params;
 
-    if (!invoice_no) {
+    const forceRefresh = req.query.refresh === "true";
+
+    // =====================================================
+    // PDF CONFIGURATION
+    // =====================================================
+
+    const bucketName = "invoice-pdfs";
+    const PDF_VERSION = "v2";
+    const signedUrlExpiry = 60 * 10;
+
+    // =====================================================
+    // VALIDATE INVOICE NUMBER
+    // =====================================================
+
+    if (!invoice_no || !invoice_no.trim()) {
       return res.status(400).json({
         success: false,
         error: "invoice_no is required in params"
       });
     }
 
+    // =====================================================
+    // VALIDATE USER
+    // =====================================================
+
+    if (!req.user) {
+      return res.status(401).json({
+        success: false,
+        error: "Authentication required"
+      });
+    }
+
+    // =====================================================
+    // FETCH INVOICE
+    // =====================================================
+
     const invoice = await Invoice.findOne({
-      where: { invoice_no }
+      where: {
+        invoice_no: invoice_no.trim()
+      }
     });
 
     if (!invoice) {
@@ -5947,18 +5992,109 @@ exports.getInvoicePDF = async (req, res) => {
       });
     }
 
-    const bucketName = "invoice-pdfs";
-    const safeInvoiceNo = String(invoice.invoice_no).replace(/[^a-zA-Z0-9-_]/g, "_");
-    const fileName = `invoices/${safeInvoiceNo}.pdf`;
+    // =====================================================
+    // BRANCH ACCESS VALIDATION
+    // =====================================================
 
-    console.log("bucketName =", bucketName);
-    console.log("invoice.invoice_no =", invoice.invoice_no);
-    console.log("safeInvoiceNo =", safeInvoiceNo);
-    console.log("fileName =", fileName);
-console.log("SUPABASE_URL =", process.env.SUPABASE_URL);
-    const items = await InvoiceItem.findAll({
-      where: { invoice_id: invoice.id }
+    const allowedBranches = Array.isArray(req.user.branches)
+      ? req.user.branches
+      : [req.user.branch_id];
+
+    const hasBranchAccess = allowedBranches.some(
+      (branchId) =>
+        branchId != null &&
+        String(branchId) === String(invoice.branch_id)
+    );
+
+    if (!hasBranchAccess) {
+      return res.status(403).json({
+        success: false,
+        error: "Access denied for this branch"
+      });
+    }
+
+    // =====================================================
+    // GENERATE PDF STORAGE PATH
+    // =====================================================
+
+    const safeInvoiceNo = String(invoice.invoice_no)
+      .replace(/[^a-zA-Z0-9-_]/g, "_");
+
+    const fileName =
+      `invoices/${PDF_VERSION}/${invoice.branch_id}/${invoice.id}-${safeInvoiceNo}.pdf`;
+
+    const storage = supabase.storage.from(bucketName);
+
+    console.log("Invoice PDF Request:", {
+      invoice_no: invoice.invoice_no,
+      branch_id: invoice.branch_id,
+      fileName,
+      PDF_VERSION,
+      forceRefresh
     });
+
+    // =====================================================
+    // CHECK EXISTING PDF IN SUPABASE
+    // =====================================================
+
+    if (!forceRefresh) {
+      const {
+        data: signedTry,
+        error: signedTryError
+      } = await storage.createSignedUrl(
+        fileName,
+        signedUrlExpiry
+      );
+
+      if (!signedTryError && signedTry?.signedUrl) {
+        console.log("PDF fetched from Supabase");
+
+        return res.status(200).json({
+          success: true,
+          message: "PDF fetched from storage",
+          invoice_no: invoice.invoice_no,
+          download_url: signedTry.signedUrl
+        });
+      }
+
+      if (signedTryError) {
+        const message = String(
+          signedTryError.message || ""
+        ).toLowerCase();
+
+        const isMissingFile =
+          signedTryError.code === "NoSuchKey" ||
+          signedTryError.code === "NoSuchObject" ||
+          message.includes("object not found") ||
+          message.includes("the resource was not found");
+
+        if (!isMissingFile) {
+          throw signedTryError;
+        }
+
+        console.log("PDF not found. Generating new PDF...");
+      }
+    }
+
+    // =====================================================
+    // FETCH INVOICE ITEMS, CLIENT AND BRANCH
+    // =====================================================
+
+    const [items, client, branch] = await Promise.all([
+      InvoiceItem.findAll({
+        where: {
+          invoice_id: invoice.id
+        }
+      }),
+
+      Client.findByPk(invoice.client_id),
+
+      Branch.findByPk(invoice.branch_id)
+    ]);
+
+    // =====================================================
+    // VALIDATE INVOICE ITEMS
+    // =====================================================
 
     if (!items || items.length === 0) {
       return res.status(400).json({
@@ -5967,8 +6103,9 @@ console.log("SUPABASE_URL =", process.env.SUPABASE_URL);
       });
     }
 
-    const client = await Client.findByPk(invoice.client_id);
-    const branch = await Branch.findByPk(invoice.branch_id);
+    // =====================================================
+    // VALIDATE BRANCH
+    // =====================================================
 
     if (!branch) {
       return res.status(404).json({
@@ -5977,68 +6114,109 @@ console.log("SUPABASE_URL =", process.env.SUPABASE_URL);
       });
     }
 
-    // pehle signed URL try karo
-    const { data: signedTry, error: signedTryError } = await supabase.storage
-      .from(bucketName)
-      .createSignedUrl(fileName, 60 * 10);
+    // =====================================================
+    // GENERATE PDF USING UTILS/INVOICE.JS
+    // =====================================================
 
-    if (!signedTryError && signedTry?.signedUrl) {
-      return res.status(200).json({
-        success: true,
-        message: "PDF fetched from storage",
-        invoice_no: invoice.invoice_no,
-        download_url: signedTry.signedUrl
-      });
-    }
+    console.log("Generating PDF using updated invoice utility...");
 
-    console.log("signedTryError =", signedTryError?.message || null);
-
-    const pdfBuffer = await generateGSTInvoicePDF({
+    const pdfBuffer = await generateInvoiceFromUtil({
       branch,
       invoice,
       client,
-      items
+      items,
+      details: {}
     });
 
-    const { data: uploadData, error: uploadError } = await supabase.storage
-      .from(bucketName)
-      .upload(fileName, pdfBuffer, {
-        contentType: "application/pdf",
-        upsert: true
-      });
+    // =====================================================
+    // VALIDATE GENERATED PDF BUFFER
+    // =====================================================
 
-    console.log("uploadData =", uploadData);
-    console.log("uploadError =", uploadError);
+    if (
+      !Buffer.isBuffer(pdfBuffer) ||
+      pdfBuffer.length === 0
+    ) {
+      throw new Error("Invoice PDF generation failed");
+    }
+
+    if (pdfBuffer.subarray(0, 5).toString() !== "%PDF-") {
+      throw new Error("Invalid PDF generated");
+    }
+
+    console.log("PDF generated successfully");
+    console.log("PDF size:", pdfBuffer.length, "bytes");
+
+    // =====================================================
+    // UPLOAD PDF TO SUPABASE
+    // =====================================================
+
+    const {
+      data: uploadData,
+      error: uploadError
+    } = await storage.upload(fileName, pdfBuffer, {
+      contentType: "application/pdf",
+      upsert: true,
+      cacheControl: "0"
+    });
 
     if (uploadError) {
       throw uploadError;
     }
 
-    const { data: signedData, error: signedError } = await supabase.storage
-      .from(bucketName)
-      .createSignedUrl(fileName, 60 * 10);
+    console.log(
+      "PDF uploaded successfully:",
+      uploadData?.path
+    );
+
+    // =====================================================
+    // GENERATE SIGNED DOWNLOAD URL
+    // =====================================================
+
+    const {
+      data: signedData,
+      error: signedError
+    } = await storage.createSignedUrl(
+      fileName,
+      signedUrlExpiry
+    );
 
     if (signedError) {
       throw signedError;
     }
 
+    if (!signedData?.signedUrl) {
+      throw new Error("Unable to generate PDF download URL");
+    }
+
+    // =====================================================
+    // SUCCESS RESPONSE
+    // =====================================================
+
     return res.status(200).json({
       success: true,
-      message: "PDF generated and stored successfully",
+      message: forceRefresh
+        ? "PDF regenerated and stored successfully"
+        : "PDF generated and stored successfully",
       invoice_no: invoice.invoice_no,
       download_url: signedData.signedUrl
     });
 
   } catch (err) {
-    console.error("getInvoicePDF error:", err);
+    console.error("getInvoicePDF error:", {
+      message: err.message,
+      status: err.statusCode || err.status,
+      code: err.code,
+      stack: err.stack
+    });
 
-    return res.status(500).json({
+    return res.status(err.__isStorageError ? 502 : 500).json({
       success: false,
-      error: err.message
+      error: err.__isStorageError
+        ? "Invoice PDF storage failed"
+        : "Unable to generate invoice PDF"
     });
   }
 };
-
 exports.searchBranches = async (req, res) => {
   try {
     const { q } = req.query;
