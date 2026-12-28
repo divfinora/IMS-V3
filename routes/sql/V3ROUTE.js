@@ -4,7 +4,11 @@ const router = express.Router();
 const controller = require(
   "../../controllers/sqlbase/V3/v3.controller"
 );
-
+const {
+  getCompanyDashboard,
+} = require(
+  "../../controllers/sqlbase/V3/companyDashboardController"
+);
 // =====================================================
 // V3 CONFIGURATION CHECK
 // =====================================================
@@ -157,5 +161,13 @@ router.get(
 router.patch(
   "/stores/:branchId/employees/:userId",
   controller.updateEmployee
+);
+// =====================================================
+// COMPANY DASHBOARD — SUPER ADMIN ONLY
+// =====================================================
+
+router.get(
+  "/companies/:companyId/dashboard",
+  getCompanyDashboard
 );
 module.exports = router;
