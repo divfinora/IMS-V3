@@ -9,6 +9,11 @@ const {
   Role,
 } = require("../../../model/SQL_Model");
 
+const {
+  uploadLogoToCloudinary,
+  deleteCompanyLogo,
+} = require("../../../middleware/companyLogoUpload");
+
 const secret = process.env.IMS_V3_JWT_SECRET;
 
 const issuer = "ims-sql-v3";
@@ -365,48 +370,218 @@ exports.auth = wrap(async (req, res, next) => {
    3. CREATE COMPANY
 ===================================================== */
 
+/* =====================================================
+   3. CREATE COMPANY WITH CLOUDINARY LOGO
+===================================================== */
+
 exports.createCompany = wrap(async (req, res) => {
 
   const body = req.body;
 
-  const company = await Company.create({
+  // SUPER ADMIN CHECK
 
-    company_name: text(body.company_name),
+  check(
+    req.user?.role === "super_admin",
+    "Only Super Admin can create company",
+    403
+  );
 
-    company_code: text(
-      body.company_code
-    ).toUpperCase(),
+  // REQUIRED FIELDS
 
-    legal_name: body.legal_name,
+  const companyName = text(body.company_name);
 
-    email: body.email,
+  const companyCode = text(
+    body.company_code
+  ).toUpperCase();
 
-    phone: body.phone,
+  // REGISTERED ADDRESS
 
-    address: body.address,
+  const city = text(body.city);
 
-    gst_number: body.gst_number,
+  const state = text(body.state);
 
-    pan_number: body.pan_number,
+  const pincode = text(body.pincode);
 
-    city: body.city,
+  const country = text(body.country || "India");
 
-    state: body.state,
+  // PINCODE VALIDATION
 
-    pincode: body.pincode,
+  check(
+    pincode.length <= 10,
+    "Invalid pincode"
+  );
 
-    country: body.country,
+  if (country.toLowerCase() === "india") {
 
-    logo: body.logo,
+    check(
+      /^[1-9]\d{5}$/.test(pincode),
+      "Enter valid 6 digit Indian pincode"
+    );
+
+  }
+
+  // EMAIL
+
+  const email = body.email
+    ? text(body.email).toLowerCase()
+    : null;
+
+  // GST NUMBER
+
+  const gstNumber = body.gst_number
+    ? text(body.gst_number).toUpperCase()
+    : null;
+
+  // PAN NUMBER
+
+  const panNumber = body.pan_number
+    ? text(body.pan_number).toUpperCase()
+    : null;
+
+  // CHECK DUPLICATE COMPANY CODE
+
+  const existingCompany = await Company.findOne({
+
+    where: {
+      company_code: companyCode,
+    },
+
+  });
+
+  check(
+    !existingCompany,
+    "Company code already exists",
+    409
+  );
+
+  // PREPARE COMPANY DETAILS
+
+  const companyData = {
+
+    company_name: companyName,
+
+    company_code: companyCode,
+
+    legal_name: body.legal_name || null,
+
+    email,
+
+    phone: body.phone || null,
+
+    gst_number: gstNumber,
+
+    pan_number: panNumber,
+
+    address: body.address || null,
+
+    city,
+
+    state,
+
+    pincode,
+
+    country,
 
     status: "ACTIVE",
 
     created_by: req.user.id,
-  });
+
+  };
+
+  // VALIDATE BEFORE IMAGE UPLOAD
+
+  await Company.build(companyData).validate();
+
+  // LOGO VARIABLES
+
+  let uploadedLogo = null;
+
+  let company;
+
+  // UPLOAD COMPANY LOGO
+
+  if (req.file) {
+
+    try {
+
+      uploadedLogo = await uploadLogoToCloudinary(
+        req.file.buffer
+      );
+
+    } catch (error) {
+
+      console.error(
+        "Company Logo Upload Failed:",
+        error.message
+      );
+
+      return res.status(502).json({
+
+        success: false,
+
+        message: "Company logo upload failed",
+
+      });
+
+    }
+
+  }
+
+  // CREATE COMPANY
+
+  try {
+
+    company = await Company.create({
+
+      ...companyData,
+
+      logo: uploadedLogo?.secure_url ?? null,
+
+      logo_public_id: uploadedLogo?.public_id ?? null,
+
+    });
+
+  } catch (error) {
+
+    // REMOVE UNUSED CLOUDINARY IMAGE
+
+    if (uploadedLogo?.public_id) {
+
+      try {
+
+        await deleteCompanyLogo(
+          uploadedLogo.public_id
+        );
+
+      } catch (cleanupError) {
+
+        console.error(
+          "Company Logo Cleanup Failed:",
+          cleanupError.message
+        );
+
+      }
+
+    }
+
+    throw error;
+
+  }
+
+  // SUCCESS RESPONSE
 
   return res.status(201).json({
+
+    success: true,
+
+    message: "Company created successfully",
+
     company,
+
+    next_action: "CREATE_STORE",
+
   });
+
 });
 
 
