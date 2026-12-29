@@ -1,5 +1,20 @@
 const sequelize = require("../../config/sqlcon");
 
+// =====================================================
+// V3 SALES MODELS
+// =====================================================
+
+const V3SalesOrder = require("./V3MODEL/salesOrder");
+const V3SalesOrderItem = require("./V3MODEL/salesOrderItem");
+const V3PackingList = require("./V3MODEL/packingList");
+const V3PackingListItem = require("./V3MODEL/packingListItem");
+const V3DeliveryChallan = require("./V3MODEL/deliveryChallan");
+const V3DeliveryChallanItem = require("./V3MODEL/deliveryChallanItem");
+
+// =====================================================
+// EXISTING MODELS
+// =====================================================
+
 const User = require("./user");
 const Role = require("./role");
 const Stock = require("./stock.record");
@@ -13,7 +28,10 @@ const ClientLedger = require("./client.ladger");
 
 const BatchTimeline = require("./timeline");
 
-const { Quotation, QuotationItem } = require("./Quotation");
+const {
+  Quotation,
+  QuotationItem,
+} = require("./Quotation");
 
 const Invoice = require("./invoice");
 const InvoiceItem = require("./InvoiceItem");
@@ -26,11 +44,14 @@ const SecurityActivity = require("./securityactivity");
 
 const InventoryBatch = require("./InventoryBatch");
 
-const DeliveryChallan = require("./deliveryChallan")(sequelize);
+const DeliveryChallan =
+  require("./deliveryChallan")(sequelize);
 
-const DeliveryChallanItem = require("./deliveryChallanItems")(sequelize);
+const DeliveryChallanItem =
+  require("./deliveryChallanItems")(sequelize);
 
-const BranchBankAccount = require("./BranchBankAccount");
+const BranchBankAccount =
+  require("./BranchBankAccount");
 
 // =====================================================
 // V3 MODELS - RFQ, GRN AND INVENTORY IN
@@ -40,8 +61,8 @@ const RFQ = require("./V3MODEL/RFQ")(sequelize);
 
 const GRN = require("./V3MODEL/GRN")(sequelize);
 
-const InventoryIn = require("./V3MODEL/InventoryIn")(sequelize);
-
+const InventoryIn =
+  require("./V3MODEL/InventoryIn")(sequelize);
 
 // =====================================================
 // USER
@@ -67,7 +88,6 @@ User.belongsTo(Branch, {
   as: "branch",
 });
 
-
 // =====================================================
 // COMPANY AND BRANCH
 // =====================================================
@@ -86,7 +106,6 @@ Branch.belongsTo(Company, {
   onUpdate: "CASCADE",
 });
 
-
 // =====================================================
 // STOCK MOVEMENT
 // =====================================================
@@ -100,7 +119,6 @@ StockMovement.belongsTo(Stock, {
   foreignKey: "stock_id",
   as: "stock",
 });
-
 
 // =====================================================
 // STOCK
@@ -126,12 +144,11 @@ Stock.belongsTo(User, {
   as: "owner",
 });
 
-
 // =====================================================
 // INVENTORY BATCH RELATIONS
 // =====================================================
 
-// Stock → InventoryBatch
+// Stock to InventoryBatch
 
 Stock.hasMany(InventoryBatch, {
   foreignKey: "stock_id",
@@ -143,8 +160,7 @@ InventoryBatch.belongsTo(Stock, {
   as: "stock",
 });
 
-
-// Branch → InventoryBatch
+// Branch to InventoryBatch
 
 Branch.hasMany(InventoryBatch, {
   foreignKey: "branch_id",
@@ -155,7 +171,6 @@ InventoryBatch.belongsTo(Branch, {
   foreignKey: "branch_id",
   as: "branch",
 });
-
 
 // Parent Child Batch Relation
 
@@ -169,8 +184,7 @@ InventoryBatch.hasMany(InventoryBatch, {
   as: "childBatches",
 });
 
-
-// Batch → Movements
+// Batch to Movements
 
 InventoryBatch.hasMany(StockMovement, {
   foreignKey: "batch_id",
@@ -181,7 +195,6 @@ StockMovement.belongsTo(InventoryBatch, {
   foreignKey: "batch_id",
   as: "batch",
 });
-
 
 // =====================================================
 // LEDGER
@@ -217,7 +230,6 @@ Ledger.belongsTo(User, {
   as: "creator",
 });
 
-
 // =====================================================
 // CLIENT
 // =====================================================
@@ -251,7 +263,6 @@ ClientLedger.belongsTo(Branch, {
   foreignKey: "branch_id",
   as: "branch",
 });
-
 
 // =====================================================
 // QUOTATION
@@ -287,7 +298,6 @@ QuotationItem.belongsTo(Quotation, {
   as: "quotation",
 });
 
-
 // =====================================================
 // INVOICE
 // =====================================================
@@ -322,7 +332,6 @@ InvoiceItem.belongsTo(Invoice, {
   as: "invoice",
 });
 
-
 // =====================================================
 // BATCH TIMELINE
 // =====================================================
@@ -346,7 +355,6 @@ BatchTimeline.belongsTo(InventoryBatch, {
   foreignKey: "batch_id",
   as: "batch",
 });
-
 
 // =====================================================
 // PASSWORD RESET
@@ -372,7 +380,6 @@ PasswordReset.belongsTo(Branch, {
   as: "branch",
 });
 
-
 // =====================================================
 // NOTIFICATION
 // =====================================================
@@ -386,7 +393,6 @@ Notification.belongsTo(User, {
   foreignKey: "user_id",
   as: "user",
 });
-
 
 // =====================================================
 // RECENT ACTIVITY
@@ -412,7 +418,6 @@ RecentActivity.belongsTo(Branch, {
   as: "branch",
 });
 
-
 // =====================================================
 // SYSTEM SETTINGS
 // =====================================================
@@ -437,9 +442,8 @@ SystemSetting.belongsTo(User, {
   as: "updater",
 });
 
-
 // =====================================================
-// DELIVERY CHALLAN
+// EXISTING DELIVERY CHALLAN
 // =====================================================
 
 Client.hasMany(DeliveryChallan, {
@@ -482,9 +486,8 @@ DeliveryChallan.belongsTo(Branch, {
   as: "toBranch",
 });
 
-
 // =====================================================
-// DELIVERY CHALLAN ITEMS
+// EXISTING DELIVERY CHALLAN ITEMS
 // =====================================================
 
 DeliveryChallan.hasMany(DeliveryChallanItem, {
@@ -496,7 +499,6 @@ DeliveryChallanItem.belongsTo(DeliveryChallan, {
   foreignKey: "dc_id",
   as: "deliveryChallan",
 });
-
 
 // =====================================================
 // BRANCH BANK ACCOUNT
@@ -512,7 +514,6 @@ BranchBankAccount.belongsTo(Branch, {
   as: "branch",
 });
 
-
 // =====================================================
 // SECURITY ACTIVITY
 // =====================================================
@@ -527,15 +528,209 @@ SecurityActivity.belongsTo(User, {
   as: "user",
 });
 
+// =====================================================
+// V3 SALES ASSOCIATIONS
+// QUOTATION -> SO -> PL -> DC
+// =====================================================
+
+// SQL migrations manage foreign keys,
+// composite constraints and triggers.
+
+function connectV3(
+  parent,
+  child,
+  foreignKey,
+  children,
+  owner,
+  one = false
+) {
+  const opts = {
+    foreignKey,
+    constraints: false,
+  };
+
+  parent[one ? "hasOne" : "hasMany"](child, {
+    ...opts,
+    as: children,
+  });
+
+  child.belongsTo(parent, {
+    ...opts,
+    as: owner,
+  });
+}
+
+// =====================================================
+// QUOTATION TO SALES ORDER
+// =====================================================
+
+connectV3(
+  Quotation,
+  V3SalesOrder,
+  "quotation_id",
+  "v3SalesOrder",
+  "quotation",
+  true
+);
+
+// =====================================================
+// SALES ORDER TO SALES ORDER ITEMS
+// =====================================================
+
+connectV3(
+  V3SalesOrder,
+  V3SalesOrderItem,
+  "sales_order_id",
+  "items",
+  "salesOrder"
+);
+
+// =====================================================
+// SALES ORDER TO PACKING LIST
+// =====================================================
+
+connectV3(
+  V3SalesOrder,
+  V3PackingList,
+  "sales_order_id",
+  "packingLists",
+  "salesOrder"
+);
+
+// =====================================================
+// PACKING LIST TO PACKING LIST ITEMS
+// =====================================================
+
+connectV3(
+  V3PackingList,
+  V3PackingListItem,
+  "packing_list_id",
+  "items",
+  "packingList"
+);
+
+// =====================================================
+// SALES ORDER ITEM TO PACKING LIST ITEM
+// =====================================================
+
+connectV3(
+  V3SalesOrderItem,
+  V3PackingListItem,
+  "sales_order_item_id",
+  "packingItems",
+  "salesOrderItem"
+);
+
+// =====================================================
+// SALES ORDER TO DELIVERY CHALLAN
+// =====================================================
+
+connectV3(
+  V3SalesOrder,
+  V3DeliveryChallan,
+  "sales_order_id",
+  "deliveryChallans",
+  "salesOrder"
+);
+
+// =====================================================
+// PACKING LIST TO DELIVERY CHALLAN
+// =====================================================
+
+connectV3(
+  V3PackingList,
+  V3DeliveryChallan,
+  "packing_list_id",
+  "deliveryChallan",
+  "packingList",
+  true
+);
+
+// =====================================================
+// DELIVERY CHALLAN TO DELIVERY CHALLAN ITEMS
+// =====================================================
+
+connectV3(
+  V3DeliveryChallan,
+  V3DeliveryChallanItem,
+  "delivery_challan_id",
+  "items",
+  "deliveryChallan"
+);
+
+// =====================================================
+// PACKING LIST ITEM TO DELIVERY CHALLAN ITEM
+// =====================================================
+
+connectV3(
+  V3PackingListItem,
+  V3DeliveryChallanItem,
+  "packing_list_item_id",
+  "deliveryItem",
+  "packingListItem",
+  true
+);
+
+// =====================================================
+// SALES ORDER ITEM TO DELIVERY CHALLAN ITEM
+// =====================================================
+
+connectV3(
+  V3SalesOrderItem,
+  V3DeliveryChallanItem,
+  "sales_order_item_id",
+  "deliveryItems",
+  "salesOrderItem"
+);
+
+// =====================================================
+// V3 BRANCH AND CLIENT ASSOCIATIONS
+// =====================================================
+
+for (const [model, alias] of [
+  [V3SalesOrder, "v3SalesOrders"],
+  [V3PackingList, "v3PackingLists"],
+  [V3DeliveryChallan, "v3DeliveryChallans"],
+]) {
+  connectV3(
+    Branch,
+    model,
+    "branch_id",
+    alias,
+    "branch"
+  );
+
+  connectV3(
+    Client,
+    model,
+    "client_id",
+    alias,
+    "client"
+  );
+}
+
+// =====================================================
+// V3 STOCK ASSOCIATIONS
+// =====================================================
+
+for (const model of [
+  V3SalesOrderItem,
+  V3PackingListItem,
+  V3DeliveryChallanItem,
+]) {
+  model.belongsTo(Stock, {
+    foreignKey: "stock_id",
+    as: "stock",
+    constraints: false,
+  });
+}
 
 // =====================================================
 // INIT DB
 // =====================================================
 
 const initDB = async () => {
-
   try {
-
     await sequelize.authenticate();
 
     console.log("✅ DB connected");
@@ -546,10 +741,9 @@ const initDB = async () => {
         .toLowerCase() === "true";
 
     if (shouldInit) {
-
-      // ===============================================
+      // =================================================
       // PARENT TABLES
-      // ===============================================
+      // =================================================
 
       await Role.sync();
 
@@ -557,10 +751,9 @@ const initDB = async () => {
 
       await Branch.sync();
 
-
-      // ===============================================
+      // =================================================
       // MAIN TABLES
-      // ===============================================
+      // =================================================
 
       await User.sync();
 
@@ -602,54 +795,47 @@ const initDB = async () => {
 
       await SecurityActivity.sync();
 
-
-      // ===============================================
+      // =================================================
       // V3 MODELS - RFQ
-      // ===============================================
+      // =================================================
 
       await RFQ.sync();
 
       console.log("✅ RFQ table initialized");
 
-
-      // ===============================================
+      // =================================================
       // V3 MODELS - GRN
-      // ===============================================
+      // =================================================
 
       await GRN.sync();
 
       console.log("✅ GRN table initialized");
 
-
-      // ===============================================
+      // =================================================
       // V3 MODELS - INVENTORY IN
-      // ===============================================
+      // =================================================
 
       await InventoryIn.sync();
 
       console.log("✅ Inventory IN table initialized");
 
-
-      // ===============================================
-      // ALL TABLES INITIALIZED
-      // ===============================================
+      // =================================================
+      // V3 SALES TABLES
+      // Managed through existing SQL migrations
+      // =================================================
 
       console.log(
         "✅ All tables created successfully"
       );
-
     } else {
-
       console.log(
         "ℹ️ INIT_DB=false, skipping sync"
       );
-
     }
 
-
-    // =================================================
+    // ===================================================
     // DEFAULT ROLES
-    // =================================================
+    // ===================================================
 
     const roles = [
       "super_admin",
@@ -657,58 +843,46 @@ const initDB = async () => {
     ];
 
     for (const name of roles) {
-
       await Role.findOrCreate({
         where: { name },
         defaults: { name },
       });
-
     }
 
     console.log("✅ Roles initialized");
 
   } catch (error) {
-
     console.error(
       "❌ DB init error:",
       error
     );
 
     throw error;
-
   }
-
 };
-
 
 // =====================================================
 // EXPORTS
 // =====================================================
 
 module.exports = {
-
   sequelize,
-
   initDB,
 
   // USER AND ROLE
 
   User,
-
   Role,
 
   // STOCK AND INVENTORY
 
   Stock,
-
   InventoryBatch,
 
   // COMPANY AND BRANCH
 
   Company,
-
   Branch,
-
   BranchBankAccount,
 
   // LEDGER
@@ -718,7 +892,6 @@ module.exports = {
   // CLIENT
 
   Client,
-
   ClientLedger,
 
   // STOCK MOVEMENT
@@ -728,19 +901,16 @@ module.exports = {
   // QUOTATION
 
   Quotation,
-
   QuotationItem,
 
   // INVOICE
 
   Invoice,
-
   InvoiceItem,
 
-  // DELIVERY CHALLAN
+  // EXISTING DELIVERY CHALLAN
 
   DeliveryChallan,
-
   DeliveryChallanItem,
 
   // BATCH TIMELINE
@@ -750,7 +920,6 @@ module.exports = {
   // NOTIFICATION AND PASSWORD RESET
 
   Notification,
-
   PasswordReset,
 
   // ACTIVITY
@@ -765,16 +934,24 @@ module.exports = {
 
   SecurityActivity,
 
-  // V3 MODELS - RFQ
+  // V3 PURCHASE MODELS
 
   RFQ,
-
-  // V3 MODELS - GRN
-
   GRN,
-
-  // V3 MODELS - INVENTORY IN
-
   InventoryIn,
 
+  // V3 SALES ORDER
+
+  V3SalesOrder,
+  V3SalesOrderItem,
+
+  // V3 PACKING LIST
+
+  V3PackingList,
+  V3PackingListItem,
+
+  // V3 DELIVERY CHALLAN
+
+  V3DeliveryChallan,
+  V3DeliveryChallanItem,
 };
