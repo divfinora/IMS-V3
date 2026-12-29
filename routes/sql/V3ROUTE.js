@@ -40,7 +40,9 @@ const {
   "../../controllers/sqlbase/V3/storeRFQController"
 );
 
-// NEW GRN CONTROLLER
+// =====================================================
+// GRN CONTROLLER
+// =====================================================
 
 const {
   getStoreGRNs,
@@ -78,7 +80,29 @@ router.get("/me", (req, res) => {
   return res.status(200).json({
     user: req.user,
   });
+
 });
+
+// =====================================================
+// EMPLOYEE DASHBOARD — NEW API
+// =====================================================
+// Automatically fetch logged-in employee's
+// company, store, inventory, sales and permissions.
+// =====================================================
+
+router.get(
+  "/dashboard-USER",
+  controller.getDashboard
+);
+
+// =====================================================
+// EMPLOYEE INVENTORY — NEW API
+// =====================================================
+
+router.get(
+  "/inventory-USER",
+  controller.getInventory
+);
 
 // =====================================================
 // STORE RFQ TAB
@@ -90,7 +114,7 @@ router.get(
 );
 
 // =====================================================
-// STORE GRN TAB — NEW API
+// STORE GRN TAB
 // =====================================================
 
 router.get(
@@ -105,30 +129,33 @@ router.get(
 router.use((req, res, next) => {
 
   if (
-
     req.user?.role !== "super_admin" ||
-
     req.user.is_active === false
-
   ) {
+
     return res.status(403).json({
       success: false,
-      message:
-        "Access denied. Super Admin only",
+      message: "Access denied. Super Admin only",
     });
+
   }
 
   next();
+
 });
 
 // =====================================================
 // COMPANY MANAGEMENT
 // =====================================================
 
+// CREATE COMPANY
+
 router.post(
   "/companies",
   controller.createCompany
 );
+
+// GET ALL COMPANIES
 
 router.get(
   "/companies",
@@ -175,15 +202,21 @@ router.get(
 // STORE MANAGEMENT
 // =====================================================
 
+// CREATE STORE
+
 router.post(
   "/stores",
   controller.createStore
 );
 
+// CREATE STORE INSIDE COMPANY
+
 router.post(
   "/companies/:companyId/stores",
   controller.createStore
 );
+
+// GET COMPANY WISE STORES
 
 router.get(
   "/companies/:companyId/stores",
@@ -194,15 +227,21 @@ router.get(
 // EMPLOYEE MANAGEMENT
 // =====================================================
 
+// CREATE EMPLOYEE
+
 router.post(
   "/employees",
   controller.createEmployee
 );
 
+// CREATE EMPLOYEE INSIDE COMPANY AND STORE
+
 router.post(
   "/companies/:companyId/stores/:branchId/employees",
   controller.createEmployee
 );
+
+// GET STORE WISE EMPLOYEES
 
 router.get(
   "/stores/:branchId/employees",
