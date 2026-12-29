@@ -14,6 +14,10 @@ const grnUpload = require(
   "../../middleware/grnUpload"
 );
 
+// =====================================================
+// GRN CONTROLLER
+// =====================================================
+
 const {
   createGRN,
   getAllGRNs,
@@ -26,13 +30,27 @@ const {
   "../../controllers/sqlbase/V3/grnController"
 );
 
+// =====================================================
+// PURCHASE CONTROLLER
+// =====================================================
+
+const {
+  convertGRNToPurchase,
+} = require(
+  "../../controllers/sqlbase/V3/storePurchaseController"
+);
+
+// =====================================================
 // CONFIGURATION AND AUTHENTICATION
+// =====================================================
 
 router.use(v3Controller.configured);
 
 router.use(v3Controller.auth);
 
-// SUPER ADMIN PERMISSION
+// =====================================================
+// SUPER ADMIN ACCESS
+// =====================================================
 
 const superAdminOnly = (req, res, next) => {
   if (
@@ -48,47 +66,38 @@ const superAdminOnly = (req, res, next) => {
   next();
 };
 
-// EMPLOYEE READ PERMISSION
+// =====================================================
+// READ PERMISSION
+// =====================================================
 
-const employeeReadPermission =
-  checkPermission(
-    "sales",
-    "purchase",
-    "inventory"
-  );
+const employeeReadPermission = checkPermission(
+  "sales",
+  "purchase",
+  "inventory"
+);
 
 const readPermission = (req, res, next) => {
   if (req.user?.role === "super_admin") {
-    return superAdminOnly(
-      req,
-      res,
-      next
-    );
+    return superAdminOnly(req, res, next);
   }
 
-  return employeeReadPermission(
-    req,
-    res,
-    next
-  );
+  return employeeReadPermission(req, res, next);
 };
 
-// CREATE GRN — SALES OR PURCHASE
+// =====================================================
+// CREATE GRN
+// =====================================================
 
 router.post(
   "/",
-
-  checkPermission(
-    "sales",
-    "purchase"
-  ),
-
+  checkPermission("sales", "purchase"),
   grnUpload,
-
   createGRN
 );
 
-// GET PENDING GRNs — SUPER ADMIN
+// =====================================================
+// GET PENDING GRNs
+// =====================================================
 
 router.get(
   "/admin/pending",
@@ -96,7 +105,9 @@ router.get(
   getPendingGRNs
 );
 
-// APPROVE GRN — SUPER ADMIN
+// =====================================================
+// APPROVE GRN
+// =====================================================
 
 router.patch(
   "/:id/approve",
@@ -104,7 +115,9 @@ router.patch(
   approveGRN
 );
 
-// REJECT GRN — SUPER ADMIN
+// =====================================================
+// REJECT GRN
+// =====================================================
 
 router.patch(
   "/:id/reject",
@@ -112,7 +125,18 @@ router.patch(
   rejectGRN
 );
 
+// =====================================================
+// CONVERT GRN TO PURCHASE
+// =====================================================
+
+router.patch(
+  "/:id/convert-purchase",
+  convertGRNToPurchase
+);
+
+// =====================================================
 // GET ALL GRNs
+// =====================================================
 
 router.get(
   "/",
@@ -120,7 +144,9 @@ router.get(
   getAllGRNs
 );
 
+// =====================================================
 // DOWNLOAD INVOICE
+// =====================================================
 
 router.get(
   "/:id/invoice",
@@ -128,7 +154,9 @@ router.get(
   downloadInvoice
 );
 
+// =====================================================
 // GET SINGLE GRN
+// =====================================================
 
 router.get(
   "/:id",
