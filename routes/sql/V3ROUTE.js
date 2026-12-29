@@ -3,12 +3,16 @@ const express = require("express");
 const router = express.Router();
 
 // =====================================================
-// CONTROLLERS
+// MAIN CONTROLLER
 // =====================================================
 
 const controller = require(
   "../../controllers/sqlbase/V3/v3.controller"
 );
+
+// =====================================================
+// COMPANY DASHBOARD
+// =====================================================
 
 const {
   getCompanyDashboard,
@@ -16,11 +20,19 @@ const {
   "../../controllers/sqlbase/V3/companyDashboardController"
 );
 
+// =====================================================
+// STORE OVERVIEW
+// =====================================================
+
 const {
   getStoreOverview,
 } = require(
   "../../controllers/sqlbase/V3/storeOverviewController"
 );
+
+// =====================================================
+// STORE DETAIL OVERVIEW
+// =====================================================
 
 const {
   getStoreDetailOverview,
@@ -28,11 +40,19 @@ const {
   "../../controllers/sqlbase/V3/storeDetailOverviewController"
 );
 
+// =====================================================
+// STORE INVENTORY
+// =====================================================
+
 const {
   getStoreInventory,
 } = require(
   "../../controllers/sqlbase/V3/storeInventoryController"
 );
+
+// =====================================================
+// STORE RFQ
+// =====================================================
 
 const {
   getStoreRFQs,
@@ -41,13 +61,25 @@ const {
 );
 
 // =====================================================
-// GRN CONTROLLER
+// STORE GRN
 // =====================================================
 
 const {
   getStoreGRNs,
 } = require(
   "../../controllers/sqlbase/V3/storeGRNController"
+);
+
+// =====================================================
+// STORE PURCHASE
+// =====================================================
+
+const {
+  getStorePurchases,
+  getPurchaseInvoice,
+  exportStorePurchases,
+} = require(
+  "../../controllers/sqlbase/V3/storePurchaseController"
 );
 
 // =====================================================
@@ -76,18 +108,13 @@ router.use(controller.auth);
 // =====================================================
 
 router.get("/me", (req, res) => {
-
   return res.status(200).json({
     user: req.user,
   });
-
 });
 
 // =====================================================
-// EMPLOYEE DASHBOARD — NEW API
-// =====================================================
-// Automatically fetch logged-in employee's
-// company, store, inventory, sales and permissions.
+// EMPLOYEE DASHBOARD
 // =====================================================
 
 router.get(
@@ -96,7 +123,7 @@ router.get(
 );
 
 // =====================================================
-// EMPLOYEE INVENTORY — NEW API
+// EMPLOYEE INVENTORY
 // =====================================================
 
 router.get(
@@ -123,25 +150,48 @@ router.get(
 );
 
 // =====================================================
+// STORE PURCHASE TAB
+// =====================================================
+
+router.get(
+  "/companies/:companyId/stores/:branchId/purchases",
+  getStorePurchases
+);
+
+// =====================================================
+// EXPORT PURCHASE HISTORY
+// =====================================================
+
+router.get(
+  "/companies/:companyId/stores/:branchId/purchases/export",
+  exportStorePurchases
+);
+
+// =====================================================
+// SINGLE PURCHASE INVOICE
+// =====================================================
+
+router.get(
+  "/companies/:companyId/stores/:branchId/purchases/invoices/:grnId",
+  getPurchaseInvoice
+);
+
+// =====================================================
 // SUPER ADMIN ACCESS ONLY
 // =====================================================
 
 router.use((req, res, next) => {
-
   if (
     req.user?.role !== "super_admin" ||
     req.user.is_active === false
   ) {
-
     return res.status(403).json({
       success: false,
       message: "Access denied. Super Admin only",
     });
-
   }
 
   next();
-
 });
 
 // =====================================================
@@ -181,7 +231,7 @@ router.get(
 );
 
 // =====================================================
-// SINGLE STORE OVERVIEW
+// SINGLE STORE DETAIL OVERVIEW
 // =====================================================
 
 router.get(
@@ -276,7 +326,7 @@ router.patch(
 );
 
 // =====================================================
-// EXPORT
+// EXPORT ROUTER
 // =====================================================
 
 module.exports = router;
