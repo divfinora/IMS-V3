@@ -24,11 +24,24 @@ const RecentActivity = require("./recentactivity");
 const SystemSetting = require("./systemSetting");
 const SecurityActivity = require("./securityactivity");
 
-// ✅ USE THIS ONLY
 const InventoryBatch = require("./InventoryBatch");
+
 const DeliveryChallan = require("./deliveryChallan")(sequelize);
+
 const DeliveryChallanItem = require("./deliveryChallanItems")(sequelize);
+
 const BranchBankAccount = require("./BranchBankAccount");
+
+// =====================================================
+// V3 MODELS - RFQ, GRN AND INVENTORY IN
+// =====================================================
+
+const RFQ = require("./V3MODEL/RFQ")(sequelize);
+
+const GRN = require("./V3MODEL/GRN")(sequelize);
+
+const InventoryIn = require("./V3MODEL/InventoryIn")(sequelize);
+
 
 // =====================================================
 // USER
@@ -119,6 +132,7 @@ Stock.belongsTo(User, {
 // =====================================================
 
 // Stock → InventoryBatch
+
 Stock.hasMany(InventoryBatch, {
   foreignKey: "stock_id",
   as: "batches",
@@ -129,7 +143,9 @@ InventoryBatch.belongsTo(Stock, {
   as: "stock",
 });
 
+
 // Branch → InventoryBatch
+
 Branch.hasMany(InventoryBatch, {
   foreignKey: "branch_id",
   as: "inventoryBatches",
@@ -140,7 +156,9 @@ InventoryBatch.belongsTo(Branch, {
   as: "branch",
 });
 
+
 // Parent Child Batch Relation
+
 InventoryBatch.belongsTo(InventoryBatch, {
   foreignKey: "parent_batch_id",
   as: "parentBatch",
@@ -151,7 +169,9 @@ InventoryBatch.hasMany(InventoryBatch, {
   as: "childBatches",
 });
 
+
 // Batch → Movements
+
 InventoryBatch.hasMany(StockMovement, {
   foreignKey: "batch_id",
   as: "movements",
@@ -513,7 +533,9 @@ SecurityActivity.belongsTo(User, {
 // =====================================================
 
 const initDB = async () => {
+
   try {
+
     await sequelize.authenticate();
 
     console.log("✅ DB connected");
@@ -525,14 +547,21 @@ const initDB = async () => {
 
     if (shouldInit) {
 
-      // Parent Tables
+      // ===============================================
+      // PARENT TABLES
+      // ===============================================
+
       await Role.sync();
 
       await Company.sync();
 
       await Branch.sync();
 
-      // Main Tables
+
+      // ===============================================
+      // MAIN TABLES
+      // ===============================================
+
       await User.sync();
 
       await BranchBankAccount.sync();
@@ -573,6 +602,38 @@ const initDB = async () => {
 
       await SecurityActivity.sync();
 
+
+      // ===============================================
+      // V3 MODELS - RFQ
+      // ===============================================
+
+      await RFQ.sync();
+
+      console.log("✅ RFQ table initialized");
+
+
+      // ===============================================
+      // V3 MODELS - GRN
+      // ===============================================
+
+      await GRN.sync();
+
+      console.log("✅ GRN table initialized");
+
+
+      // ===============================================
+      // V3 MODELS - INVENTORY IN
+      // ===============================================
+
+      await InventoryIn.sync();
+
+      console.log("✅ Inventory IN table initialized");
+
+
+      // ===============================================
+      // ALL TABLES INITIALIZED
+      // ===============================================
+
       console.log(
         "✅ All tables created successfully"
       );
@@ -585,9 +646,10 @@ const initDB = async () => {
 
     }
 
-    // =====================================================
+
+    // =================================================
     // DEFAULT ROLES
-    // =====================================================
+    // =================================================
 
     const roles = [
       "super_admin",
@@ -595,10 +657,12 @@ const initDB = async () => {
     ];
 
     for (const name of roles) {
+
       await Role.findOrCreate({
         where: { name },
         defaults: { name },
       });
+
     }
 
     console.log("✅ Roles initialized");
@@ -611,7 +675,9 @@ const initDB = async () => {
     );
 
     throw error;
+
   }
+
 };
 
 
@@ -620,44 +686,95 @@ const initDB = async () => {
 // =====================================================
 
 module.exports = {
+
   sequelize,
+
   initDB,
 
+  // USER AND ROLE
+
   User,
+
   Role,
+
+  // STOCK AND INVENTORY
 
   Stock,
 
   InventoryBatch,
 
+  // COMPANY AND BRANCH
+
   Company,
+
   Branch,
+
   BranchBankAccount,
+
+  // LEDGER
 
   Ledger,
 
+  // CLIENT
+
   Client,
+
   ClientLedger,
+
+  // STOCK MOVEMENT
 
   StockMovement,
 
+  // QUOTATION
+
   Quotation,
+
   QuotationItem,
 
+  // INVOICE
+
   Invoice,
+
   InvoiceItem,
 
+  // DELIVERY CHALLAN
+
   DeliveryChallan,
+
   DeliveryChallanItem,
+
+  // BATCH TIMELINE
 
   BatchTimeline,
 
+  // NOTIFICATION AND PASSWORD RESET
+
   Notification,
+
   PasswordReset,
+
+  // ACTIVITY
 
   RecentActivity,
 
+  // SYSTEM SETTINGS
+
   SystemSetting,
 
+  // SECURITY
+
   SecurityActivity,
+
+  // V3 MODELS - RFQ
+
+  RFQ,
+
+  // V3 MODELS - GRN
+
+  GRN,
+
+  // V3 MODELS - INVENTORY IN
+
+  InventoryIn,
+
 };
