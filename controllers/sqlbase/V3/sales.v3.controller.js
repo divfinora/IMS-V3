@@ -14,57 +14,131 @@ const {
 } = require("../../../model/SQL_Model");
 
 const PDF = require("pdfkit");
+const { generateDCPDF } = require(
+  "../../../utils/deliveryChallan.pdf"
+);
 
+// =====================================================
+// COMMON VALIDATION
+// =====================================================
 
-function check(ok, message, status = 400) {
-  if (!ok) {
-    throw Object.assign(new Error(message), { status });
+function check(condition, message, status = 400) {
+
+  if (!condition) {
+    throw Object.assign(
+      new Error(message),
+      { status }
+    );
   }
+
 }
 
 
 function id(value) {
+
   check(
     ["number", "string"].includes(typeof value) &&
-    /^[1-9]\d*$/.test(value) &&
+    /^[1-9]\d*$/.test(String(value)) &&
     Number(value) <= 2147483647,
     "Invalid ID or quantity"
   );
 
   return Number(value);
+
 }
 
 
+function scaled(value) {
+
+  check(
+    ["string", "number"].includes(typeof value) &&
+    /^\d{1,10}(\.\d{1,2})?$/.test(String(value)),
+    "Invalid rate or GST"
+  );
+
+  return Math.round(Number(value) * 100);
+
+}
+
+
+// =====================================================
+// COMMON API ERROR HANDLER
+// =====================================================
+
 const api = (fn) => async (req, res) => {
+
   try {
+
+    check(req.user, "Authentication required", 401);
+
     await fn(req, res, req.user.branch_id);
 
   } catch (error) {
+
     const duplicate =
       error.name === "SequelizeUniqueConstraintError";
 
     if (!error.status) {
+
       console.error(
         "V3 Sales Error:",
         error.name,
-        error.original?.code
+        error.original?.code,
+        error.message
       );
+
     }
+
+    if (res.headersSent) return;
 
     return res.status(
       error.status || (duplicate ? 409 : 500)
     ).json({
+
+      success: false,
+
       error: error.status
         ? error.message
         : duplicate
         ? "Already exists"
         : "Sales request failed",
+
     });
+
   }
+
 };
 
 
+// =====================================================
+// COMMON SQL QUERY
+// =====================================================
+
+const docQuery = (
+  sql,
+  replacements = {},
+  transaction
+) => {
+
+  return sequelize.query(sql, {
+
+    replacements,
+
+    transaction,
+
+    type: QueryTypes.SELECT,
+
+  });
+
+};
+
+
+// =====================================================
+// STOCK PRODUCT FIELDS
+// =====================================================
+
 const fields = [
+
   "item",
   "item_code",
   "sku",
@@ -90,42 +164,68 @@ const fields = [
   "hsn",
   "gst_percent",
   "batch_no",
+
 ];
 
 
-// Get Quotation Items
+// =====================================================
+// 1. GET STOCK ITEMS FOR QUOTATION
+// =====================================================
+
 exports.items = api(async (req, res, branch_id) => {
+
+  branch_id = id(branch_id);
+
   const where = {
+
     branch_id,
+
     status: "GOOD",
+
     quantity: {
       [Op.gt]: 0,
     },
+
   };
 
-  const search = String(req.query.search || "").trim();
+  const search = String(
+    req.query.search || ""
+  ).trim();
 
   if (search) {
+
     where[Op.or] = [
+
       "item",
       "item_code",
       "sku",
       "brand",
+
     ].map((key) => ({
+
       [key]: {
         [Op.iLike]: `%${search}%`,
       },
+
     }));
+
   }
 
   if (req.query.category) {
+
     where.category = String(req.query.category);
+
   }
 
-  const limit = Math.min(id(req.query.limit ?? 50), 100);
+  const limit = Math.min(
+    id(req.query.limit ?? 50),
+    100
+  );
+
   const page = id(req.query.page ?? 1);
 
   const { rows, count } = await Stock.findAndCountAll({
+
     where,
 
     attributes: [
@@ -143,63 +243,440 @@ exports.items = api(async (req, res, branch_id) => {
     ],
 
     limit,
+
     offset: (page - 1) * limit,
+
   });
 
-  return res.json({
+  return res.status(200).json({
+
+    success: true,
+
     total: count,
+
     page,
+
     limit,
 
     data: rows.map((stock) => ({
+
       ...stock,
+
       stock_id: stock.id,
+
       product_name: stock.item,
+
       unit_price: stock.rate,
+
     })),
+
   });
+
 });
 
 
-function scaled(value) {
+// =====================================================
+// 2. CREATE CUSTOMER
+// =====================================================
+
+exports.createClient = api(
+  async (req, res, branch_id) => {
+
+    branch_id = id(branch_id);
+
+    const read = (key, max = 255) => {
+
+      const value = req.body?.[key] ?? "";
+
+      check(
+        typeof value === "string" &&
+        value.trim().length <= max,
+        "Invalid " + key
+      );
+
+      return value.trim() || null;
+
+    };
+
+    const name =
+      read("company_name") ||
+      read("contact_person") ||
+      read("name");
+
+    check(
+      name,
+      "Company name or contact person required"
+    );
+
+    const phone = read("phone");
+
+    const email = read("email");
+
+    const address = read("address", 2000);
+
+    const po_number = read("po_number");
+
+    const gst_number =
+      read("gst_number", 15)?.toUpperCase() || null;
+
+
+    const client = await sequelize.transaction(
+      async (transaction) => {
+
+        const branch = await Branch.findOne({
+
+          where: {
+            id: branch_id,
+            status: "ACTIVE",
+          },
+
+          transaction,
+
+          lock: true,
+
+        });
+
+        check(
+          branch,
+          "Active store not found",
+          403
+        );
+
+
+        const [row] = await docQuery(
+          `
+          SELECT
+
+            COALESCE(
+              MAX(
+                split_part(
+                  client_code,
+                  '-',
+                  2
+                )::bigint
+              ),
+              0
+            ) + 1 AS n
+
+          FROM public.clients
+
+          WHERE branch_id = :branch_id
+
+          AND client_code ~ :pattern
+          `,
+          {
+            branch_id,
+            pattern: "^BR" + branch_id + "-[0-9]+$",
+          },
+          transaction
+        );
+
+
+        const client_code =
+          "BR" +
+          branch_id +
+          "-" +
+          String(row.n).padStart(4, "0");
+
+
+        return Client.create(
+
+          {
+            name,
+            phone,
+            email,
+            address,
+            po_number,
+            gst_number,
+            branch_id,
+            client_code,
+            client_type: "CUSTOMER",
+          },
+
+          { transaction }
+
+        );
+
+      }
+    );
+
+
+    return res.status(201).json({
+
+      success: true,
+
+      message: "Client created successfully",
+
+      client,
+
+    });
+
+  }
+);
+
+
+// =====================================================
+// 3. GET ALL CUSTOMERS
+// =====================================================
+
+exports.listClients = api(
+  async (req, res, branch_id) => {
+
+    const where = {
+
+      branch_id: id(branch_id),
+
+      client_type: "CUSTOMER",
+
+    };
+
+    const search = String(
+      req.query.search || ""
+    ).trim();
+
+    check(search.length <= 255, "Search too long");
+
+
+    if (search) {
+
+      const keys = [
+        "name",
+        "phone",
+        "email",
+        "address",
+        "client_code",
+        "gst_number",
+      ];
+
+      where[Op.or] = keys.map((key) => ({
+
+        [key]: {
+
+          [Op.iLike]:
+            "%" +
+            search.replace(/[\\%_]/g, "\\$&") +
+            "%",
+
+        },
+
+      }));
+
+    }
+
+
+    const clients = await Client.findAll({
+
+      where,
+
+      attributes: [
+
+        "id",
+        "client_code",
+        "name",
+        "phone",
+        "email",
+        "address",
+        "gst_number",
+        "po_number",
+        "credit_limit",
+        "branch_id",
+        "created_at",
+        "updated_at",
+
+        [
+          sequelize.col("branch.name"),
+          "branch_name",
+        ],
+
+      ],
+
+      include: [
+
+        {
+          model: Branch,
+          as: "branch",
+          attributes: [],
+        },
+
+      ],
+
+      order: [["id", "DESC"]],
+
+      raw: true,
+
+    });
+
+
+    return res.status(200).json({
+
+      success: true,
+
+      total: clients.length,
+
+      clients,
+
+    });
+
+  }
+);
+
+
+// =====================================================
+// 4. CREATE QUOTATION
+// =====================================================
+
+exports.createQuotation = api(
+
+  
+  async (req, res, branch_id) => {
+
+    branch_id = id(branch_id);
+
+    const body = req.body || {};
+    // =====================================================
+// DIRECT SALES ORDER OPTION
+// =====================================================
+
+const directFlag =
+  body.directly_convert_to_so ?? false;
+
+
+check(
+
+  [
+
+    true,
+
+    false,
+
+    "true",
+
+    "false",
+
+    1,
+
+    0,
+
+    "1",
+
+    "0",
+
+  ].includes(directFlag),
+
+  "Invalid directly_convert_to_so value"
+
+);
+
+
+const directlyConvertToSO = [
+
+  true,
+
+  "true",
+
+  1,
+
+  "1",
+
+].includes(directFlag);
+
+
+if (directlyConvertToSO) {
+
   check(
-    ["string", "number"].includes(typeof value) &&
-    /^\d{1,10}(\.\d{1,2})?$/.test(value),
-    "Invalid rate or GST"
+
+    body.quotation_id == null,
+
+    "Use quotation approval for existing quotations"
+
   );
 
-  return Math.round(Number(value) * 100);
+
+  const optionalFields = [
+
+    "customer_po_number",
+
+    "billing_address",
+
+    "shipping_address",
+
+    "payment_terms",
+
+    "place_of_supply",
+
+    "remarks",
+
+  ];
+
+
+  for (const key of optionalFields) {
+
+    if (body[key] == null) continue;
+
+
+    check(
+
+      typeof body[key] === "string" &&
+
+      body[key].length <= 2000,
+
+      "Invalid " + key
+
+    );
+
+  }
+
+
+  if (body.expected_delivery_date) {
+
+    const date = body.expected_delivery_date;
+
+    check(
+
+      typeof date === "string" &&
+
+      /^\d{4}-\d{2}-\d{2}$/.test(date) &&
+
+      Number.isFinite(Date.parse(date)) &&
+
+      new Date(date)
+        .toISOString()
+        .slice(0, 10) === date,
+
+      "Invalid expected_delivery_date"
+
+    );
+
+  }
+
 }
-
-
-// Create Quotation
-exports.createQuotation = api(
-  async (req, res, branch_id) => {
-    const body = req.body || {};
 
     const client_id = id(
       body.client_id ?? body.client?.id
     );
 
+
     check(
       body.gst_percent === undefined,
-      "GST comes from Stock. Omit gst_percent"
+      "GST comes from stock"
     );
 
     check(
-      !body.is_branch_transfer && !body.to_branch_id,
+      !body.is_branch_transfer &&
+      !body.to_branch_id,
       "Customer quotations only"
     );
 
     check(
       Array.isArray(body.products) &&
-      body.products.length &&
+      body.products.length > 0 &&
       body.products.length <= 200,
       "Send 1 to 200 products"
     );
 
-    const ids = body.products.map((product) =>
-      id(product?.stock_id)
+
+    const ids = body.products.map(
+      (product) => id(product?.stock_id)
     );
 
     check(
@@ -207,7 +684,12 @@ exports.createQuotation = api(
       "Combine duplicate stock IDs"
     );
 
-    if (body.valid_till != null) {
+
+   if (
+  !directlyConvertToSO &&
+  body.valid_till != null
+) {
+
       check(
         typeof body.valid_till === "string" &&
         /^\d{4}-\d{2}-\d{2}$/.test(body.valid_till) &&
@@ -215,212 +697,792 @@ exports.createQuotation = api(
         new Date(body.valid_till)
           .toISOString()
           .slice(0, 10) === body.valid_till,
+
         "Invalid valid_till"
       );
+
     }
 
-    check(
-      Quotation.rawAttributes.v3_data &&
-      Invoice.rawAttributes.v3_data,
-      "Configure v3_data in both models",
-      503
-    );
+if (!directlyConvertToSO) {
+
+  check(
+
+    Quotation.rawAttributes.v3_data &&
+
+    Invoice.rawAttributes.v3_data,
+
+    "Configure v3_data in both models",
+
+    503
+
+  );
+
+}
+
 
     const quotation = await sequelize.transaction(
       async (transaction) => {
 
         const client = await Client.findOne({
+
           where: {
+
             id: client_id,
             branch_id,
             client_type: "CUSTOMER",
-          },
 
-          attributes: [
-            "id",
-            "name",
-            "address",
-            "gst_number",
-            "phone",
-            "email",
-          ],
+          },
+attributes: [
+
+  "id",
+
+  "name",
+
+  "address",
+
+  "gst_number",
+
+  "phone",
+
+  "email",
+
+  "po_number",
+
+],
 
           transaction,
+
           raw: true,
+
         });
+
 
         check(
           client,
-          "Client not found in your store",
+          "Customer not found",
           404
         );
+
 
         const branch = await Branch.findByPk(
           branch_id,
           {
             attributes: [
+
               "id",
               "name",
               "address",
               "state",
               "gst_number",
               "contact_number",
+
             ],
 
             raw: true,
+
             transaction,
+
           }
         );
 
+        check(branch, "Branch unavailable", 404);
+
+
         const stocks = await Stock.findAll({
+
           where: {
+
             id: ids,
             branch_id,
             status: "GOOD",
+
           },
 
           transaction,
+
           raw: true,
+
         });
+
 
         const byId = new Map(
-          stocks.map((stock) => [stock.id, stock])
+
+          stocks.map((stock) => [
+            Number(stock.id),
+            stock,
+          ])
+
         );
+
 
         let total = 0;
+
         let tax = 0;
 
-        const items = body.products.map((product, index) => {
-          const stock = byId.get(ids[index]);
 
-          check(
-            stock,
-            "Stock not found in your store",
-            404
-          );
+        const items = body.products.map(
+          (product, index) => {
 
-          const quantity = id(product.quantity);
+            const stock = byId.get(ids[index]);
 
-          check(
-            quantity <= stock.quantity,
-            "Insufficient stock for " + stock.item,
-            409
-          );
+            check(
+              stock,
+              "Stock not found",
+              404
+            );
 
-          const rate = scaled(
-            product.unit_price ?? stock.rate
-          );
 
-          const gst = scaled(stock.gst_percent);
+            const quantity = id(product.quantity);
 
-          const base = rate * quantity;
+            check(
+              quantity <= Number(stock.quantity),
 
-          check(
-            gst <= 10000 &&
-            Number.isSafeInteger(base) &&
-            Number.isSafeInteger(base * gst),
-            "Invalid tax or amount"
-          );
+              "Insufficient stock for " + stock.item,
 
-          const fee = Number(
-            (BigInt(base) * BigInt(gst) + 5000n) /
-            10000n
-          );
+              409
+            );
 
-          total += base + fee;
-          tax += fee;
 
-          check(
-            Number.isSafeInteger(total),
-            "Total too large"
-          );
+            const rate = scaled(
+              product.unit_price ?? stock.rate
+            );
 
-          return {
-            ...Object.fromEntries(
-              fields.map((key) => [key, stock[key]])
-            ),
+            const gst = scaled(stock.gst_percent);
 
-            stock_id: stock.id,
-            product_name: stock.item,
-            quantity,
-            unit_price: rate / 100,
-            subtotal: base / 100,
-            gst_amount: fee / 100,
-            amount: (base + fee) / 100,
-          };
-        });
+            const base = rate * quantity;
 
-        const [rows] = await sequelize.query(
-          "SELECT nextval('public.v3_qt_seq') AS n",
-          { transaction }
+
+            check(
+
+              gst <= 10000 &&
+              Number.isSafeInteger(base) &&
+              Number.isSafeInteger(base * gst),
+
+              "Invalid tax or amount"
+
+            );
+
+
+            const fee = Number(
+
+              (
+                BigInt(base) * BigInt(gst) +
+                5000n
+              ) / 10000n
+
+            );
+
+
+            total += base + fee;
+
+            tax += fee;
+
+
+            check(
+              Number.isSafeInteger(total),
+              "Total amount too large"
+            );
+
+
+            return {
+
+              ...Object.fromEntries(
+
+                fields.map((key) => [
+                  key,
+                  stock[key],
+                ])
+
+              ),
+
+              stock_id: stock.id,
+
+              product_name: stock.item,
+
+              quantity,
+
+              unit_price: rate / 100,
+
+              subtotal: base / 100,
+
+              gst_amount: fee / 100,
+
+              amount: (base + fee) / 100,
+
+            };
+
+          }
         );
+
+// =====================================================
+// DIRECTLY CONVERT TO SALES ORDER
+// SKIP QUOTATION CREATION
+// =====================================================
+
+if (directlyConvertToSO) {
+
+  const salesOrder = await createDirectSalesOrder({
+
+    branch_id,
+
+    client_id,
+
+    client,
+
+    items,
+
+    total,
+
+    tax,
+
+    body,
+
+    user_id: req.user.id,
+
+    transaction,
+
+  });
+
+
+  return salesOrder;
+
+}
+
 
         const quotation_no =
           `V3-QT-${branch_id}-` +
-          String(rows[0].n).padStart(4, "0");
+          String(sequence.number).padStart(4, "0");
+
 
         const qt = await Quotation.create(
+
           {
+
             quotation_no,
+
             client_id,
+
             branch_id,
 
             total_amount: total / 100,
+
             gst_amount: tax / 100,
 
             status: "pending",
+
             valid_till: body.valid_till ?? null,
 
             v3_data: {
+
               branch,
+
               client,
+
               items,
 
               created_by: req.user.id,
 
               subtotal: (total - tax) / 100,
+
               gst_amount: tax / 100,
+
               total: total / 100,
+
             },
+
           },
+
           { transaction }
+
         );
+
 
         await QuotationItem.bulkCreate(
+
           items.map((item) => ({
+
             ...item,
+
             quotation_id: qt.id,
+
           })),
+
           { transaction }
+
         );
 
+
         return qt;
+
       }
     );
 
-    return res.status(201).json({
-      quotation,
-    });
+// =====================================================
+// DIRECT SALES ORDER RESPONSE
+// =====================================================
+
+if (directlyConvertToSO) {
+
+  return res.status(201).json({
+
+    success: true,
+
+    message: "Sales order created successfully",
+
+    document_type: "SALES_ORDER",
+
+    directly_convert_to_so: true,
+
+    quotation: null,
+
+    sales_order: quotation,
+
+  });
+
+}
+
+
+// =====================================================
+// NORMAL QUOTATION RESPONSE
+// =====================================================
+
+return res.status(201).json({
+
+  success: true,
+
+  message: "Quotation created successfully",
+
+  document_type: "QUOTATION",
+
+  directly_convert_to_so: false,
+
+  quotation,
+
+});
+
   }
 );
 
+// =====================================================
+// DIRECT SALES ORDER CREATION
+// WITHOUT QUOTATION
+// =====================================================
 
-// Find Branch Document
+async function createDirectSalesOrder({
+
+  branch_id,
+
+  client_id,
+
+  client,
+
+  items,
+
+  total,
+
+  tax,
+
+  body,
+
+  user_id,
+
+  transaction,
+
+}) {
+
+
+  // =====================================================
+  // GENERATE SALES ORDER NUMBER
+  // =====================================================
+
+  const [sequence] = await docQuery(
+    `
+    SELECT nextval(
+      'public.v3_so_seq'
+    ) AS number
+    `,
+    {},
+    transaction
+  );
+
+
+  const so_number =
+
+    `SO-${branch_id}-` +
+
+    String(sequence.number).padStart(4, "0");
+
+
+  // =====================================================
+  // CREATE SALES ORDER
+  // =====================================================
+
+  const [salesOrder] = await docQuery(
+    `
+    INSERT INTO public.v3_sales_orders (
+
+      so_number,
+
+      quotation_id,
+
+      client_id,
+
+      branch_id,
+
+      customer_po_number,
+
+      billing_address,
+
+      shipping_address,
+
+      payment_terms,
+
+      place_of_supply,
+
+      expected_delivery_date,
+
+      remarks,
+
+      subtotal,
+
+      gst_amount,
+
+      total_amount,
+
+      status,
+
+      created_by
+
+    )
+
+    VALUES (
+
+      :so_number,
+
+      NULL,
+
+      :client_id,
+
+      :branch_id,
+
+      :customer_po_number,
+
+      :billing_address,
+
+      :shipping_address,
+
+      :payment_terms,
+
+      :place_of_supply,
+
+      :expected_delivery_date,
+
+      :remarks,
+
+      :subtotal,
+
+      :gst_amount,
+
+      :total_amount,
+
+      'pending',
+
+      :created_by
+
+    )
+
+    RETURNING *
+    `,
+    {
+
+      so_number,
+
+      client_id,
+
+      branch_id,
+
+      customer_po_number:
+
+        body.customer_po_number ||
+
+        client.po_number ||
+
+        null,
+
+      billing_address:
+
+        body.billing_address ||
+
+        client.address ||
+
+        null,
+
+      shipping_address:
+
+        body.shipping_address ||
+
+        client.address ||
+
+        null,
+
+      payment_terms:
+
+        body.payment_terms || null,
+
+      place_of_supply:
+
+        body.place_of_supply || null,
+
+      expected_delivery_date:
+
+        body.expected_delivery_date || null,
+
+      remarks:
+
+        body.remarks || null,
+
+      subtotal: (total - tax) / 100,
+
+      gst_amount: tax / 100,
+
+      total_amount: total / 100,
+
+      created_by: user_id,
+
+    },
+    transaction
+  );
+
+
+  check(
+
+    salesOrder,
+
+    "Sales order creation failed",
+
+    409
+
+  );
+
+
+  // =====================================================
+  // SALES ORDER PRODUCT FIELDS
+  // =====================================================
+
+  const productFields = [
+
+    "category",
+
+    "sub_category",
+
+    "product_name",
+
+    "item_code",
+
+    "sku",
+
+    "model_no",
+
+    "material_grade",
+
+    "color",
+
+    "insulation_sheath",
+
+    "type",
+
+    "conductor",
+
+    "core_pair",
+
+    "size",
+
+    "voltage_grade",
+
+    "standard_is",
+
+    "bundle_size",
+
+    "unit",
+
+    "typical_application",
+
+    "brand",
+
+    "hsn",
+
+    "item_description",
+
+    "serial_no",
+
+    "batch_no",
+
+  ];
+
+
+  // =====================================================
+  // CREATE SALES ORDER ITEMS
+  // =====================================================
+
+  const salesOrderItems = [];
+
+
+  for (const item of items) {
+
+    const product = Object.fromEntries(
+
+      productFields.map((key) => [
+
+        key,
+
+        item[key] ?? null,
+
+      ])
+
+    );
+
+
+    const [createdItem] = await docQuery(
+      `
+      INSERT INTO public.v3_sales_order_items (
+
+        sales_order_id,
+
+        stock_id,
+
+        ${productFields.join(", ")},
+
+        specification,
+
+        ordered_quantity,
+
+        unit_price,
+
+        gst_percent,
+
+        gst_amount,
+
+        subtotal,
+
+        total_amount
+
+      )
+
+      VALUES (
+
+        :sales_order_id,
+
+        :stock_id,
+
+        ${productFields.map(
+          (key) => ":" + key
+        ).join(", ")},
+
+        CAST(:specification AS JSONB),
+
+        :ordered_quantity,
+
+        :unit_price,
+
+        :gst_percent,
+
+        :gst_amount,
+
+        :subtotal,
+
+        :total_amount
+
+      )
+
+      RETURNING *
+      `,
+      {
+
+        ...product,
+
+        sales_order_id: salesOrder.id,
+
+        stock_id: item.stock_id,
+
+        specification: JSON.stringify(
+
+          item.specification ?? {}
+
+        ),
+
+        ordered_quantity: item.quantity,
+
+        unit_price: item.unit_price,
+
+        gst_percent: item.gst_percent,
+
+        gst_amount: item.gst_amount,
+
+        subtotal: item.subtotal,
+
+        total_amount: item.amount,
+
+      },
+      transaction
+    );
+
+
+    check(
+
+      createdItem,
+
+      "Sales order item creation failed",
+
+      409
+
+    );
+
+
+    salesOrderItems.push(createdItem);
+
+  }
+
+
+  // =====================================================
+  // RETURN SALES ORDER
+  // =====================================================
+
+  return {
+
+    ...salesOrder,
+
+    items: salesOrderItems,
+
+  };
+
+}
+
+// =====================================================
+// COMMON BRANCH DOCUMENT FINDER
+// =====================================================
+
 async function getDoc(Model, req, transaction) {
+
   const doc = await Model.findOne({
+
     where: {
+
       id: id(req.params.id),
 
-      branch_id: req.user.branch_id,
+      branch_id: id(req.user.branch_id),
 
       v3_data: {
         [Op.ne]: null,
       },
+
     },
 
     transaction,
-    lock: !!transaction,
+
+    lock: Boolean(transaction),
+
   });
+
 
   check(
     doc?.v3_data,
@@ -428,17 +1490,21 @@ async function getDoc(Model, req, transaction) {
     404
   );
 
+
   return doc;
+
 }
 
 
-// Approve Quotation
-/* =====================================================
-   APPROVE QUOTATION + AUTO CREATE SALES ORDER
-===================================================== */
+// =====================================================
+// 5. APPROVE QUOTATION + AUTO CREATE SALES ORDER
+// =====================================================
 
 exports.approveQuotation = api(
   async (req, res, branch_id) => {
+
+    branch_id = id(branch_id);
+
 
     const result = await sequelize.transaction(
       async (transaction) => {
@@ -452,14 +1518,14 @@ exports.approveQuotation = api(
 
         check(
           ["pending", "approved"].includes(qt.status),
+
           "Quotation cannot be approved",
+
           409
         );
 
 
-        // Check existing Sales Order
-
-        const [existingSO] = await sequelize.query(
+        const [existingSO] = await docQuery(
           `
           SELECT *
 
@@ -472,15 +1538,10 @@ exports.approveQuotation = api(
           LIMIT 1
           `,
           {
-            replacements: {
-              quotation_id: qt.id,
-              branch_id,
-            },
-
-            type: QueryTypes.SELECT,
-
-            transaction,
-          }
+            quotation_id: qt.id,
+            branch_id,
+          },
+          transaction
         );
 
 
@@ -488,41 +1549,46 @@ exports.approveQuotation = api(
 
           check(
             qt.status === "approved",
-            "Quotation and sales order status conflict",
+            "Quotation status conflict",
             409
           );
 
           return {
+
             quotation: qt,
+
             sales_order: existingSO,
+
             created: false,
+
           };
+
         }
 
 
-        // Validate quotation items
-
         const data = qt.v3_data;
 
+
         check(
-          data &&
           Array.isArray(data.items) &&
           data.items.length > 0,
-          "Quotation items not found"
+
+          "Quotation items unavailable"
         );
 
-
-        // Check customer
 
         const client = await Client.findOne({
 
           where: {
+
             id: qt.client_id,
             branch_id,
             client_type: "CUSTOMER",
+
           },
 
           transaction,
+
         });
 
 
@@ -533,35 +1599,35 @@ exports.approveQuotation = api(
         );
 
 
-        // Approve quotation
-
         if (qt.status === "pending") {
 
           await qt.update(
+
             {
+
               status: "approved",
+
               approved_by: req.user.id,
+
               approved_at: new Date(),
+
             },
-            {
-              transaction,
-            }
+
+            { transaction }
+
           );
+
         }
 
 
-        // Generate Sales Order Number
-
-        const [sequence] = await sequelize.query(
+        const [sequence] = await docQuery(
           `
           SELECT nextval(
             'public.v3_so_seq'
           ) AS number
           `,
-          {
-            type: QueryTypes.SELECT,
-            transaction,
-          }
+          {},
+          transaction
         );
 
 
@@ -570,9 +1636,7 @@ exports.approveQuotation = api(
           String(sequence.number).padStart(4, "0");
 
 
-        // Create Sales Order
-
-        const [salesOrder] = await sequelize.query(
+        const [salesOrder] = await docQuery(
           `
           INSERT INTO public.v3_sales_orders (
 
@@ -580,16 +1644,12 @@ exports.approveQuotation = api(
             quotation_id,
             client_id,
             branch_id,
-
             customer_po_number,
-
             billing_address,
             shipping_address,
-
             subtotal,
             gst_amount,
             total_amount,
-
             status,
             created_by
 
@@ -601,16 +1661,12 @@ exports.approveQuotation = api(
             :quotation_id,
             :client_id,
             :branch_id,
-
             :customer_po_number,
-
             :billing_address,
             :shipping_address,
-
             :subtotal,
             :gst_amount,
             :total_amount,
-
             'pending',
             :created_by
 
@@ -619,48 +1675,84 @@ exports.approveQuotation = api(
           RETURNING *
           `,
           {
-            replacements: {
 
-              so_number,
+            so_number,
 
-              quotation_id: qt.id,
+            quotation_id: qt.id,
 
-              client_id: qt.client_id,
+            client_id: qt.client_id,
 
-              branch_id,
+            branch_id,
 
-              customer_po_number:
-                client.po_number || null,
+            customer_po_number:
+              client.po_number || null,
 
-              billing_address:
-                data.client?.address ||
-                client.address ||
-                null,
+            billing_address:
+              data.client?.address ||
+              client.address ||
+              null,
 
-              shipping_address:
-                data.client?.address ||
-                client.address ||
-                null,
+            shipping_address:
+              data.client?.address ||
+              client.address ||
+              null,
 
-              subtotal: data.subtotal,
+            subtotal: data.subtotal,
 
-              gst_amount: data.gst_amount,
+            gst_amount: data.gst_amount,
 
-              total_amount: data.total,
+            total_amount: data.total,
 
-              created_by: req.user.id,
-            },
+            created_by: req.user.id,
 
-            type: QueryTypes.SELECT,
-
-            transaction,
-          }
+          },
+          transaction
         );
 
 
-        // Copy all quotation items into Sales Order
+        const productFields = [
+
+          "category",
+          "sub_category",
+          "product_name",
+          "item_code",
+          "sku",
+          "model_no",
+          "material_grade",
+          "color",
+          "insulation_sheath",
+          "type",
+          "conductor",
+          "core_pair",
+          "size",
+          "voltage_grade",
+          "standard_is",
+          "bundle_size",
+          "unit",
+          "typical_application",
+          "brand",
+          "hsn",
+          "item_description",
+          "serial_no",
+          "batch_no",
+
+        ];
+
 
         for (const item of data.items) {
+
+          const product = Object.fromEntries(
+
+            productFields.map((key) => [
+
+              key,
+
+              item[key] ?? null,
+
+            ])
+
+          );
+
 
           await sequelize.query(
             `
@@ -669,44 +1761,13 @@ exports.approveQuotation = api(
               sales_order_id,
               stock_id,
 
-              category,
-              sub_category,
-              product_name,
+              ${productFields.join(", ")},
 
-              item_code,
-              sku,
-              model_no,
-
-              material_grade,
-              color,
-              insulation_sheath,
-
-              type,
-              conductor,
-              core_pair,
-
-              size,
-              voltage_grade,
-              standard_is,
-
-              bundle_size,
-              unit,
-              typical_application,
-
-              brand,
-              hsn,
-              item_description,
-
-              serial_no,
-              batch_no,
               specification,
-
               ordered_quantity,
-
               unit_price,
               gst_percent,
               gst_amount,
-
               subtotal,
               total_amount
 
@@ -717,116 +1778,33 @@ exports.approveQuotation = api(
               :sales_order_id,
               :stock_id,
 
-              :category,
-              :sub_category,
-              :product_name,
+              ${productFields.map(
+                (key) => ":" + key
+              ).join(", ")},
 
-              :item_code,
-              :sku,
-              :model_no,
-
-              :material_grade,
-              :color,
-              :insulation_sheath,
-
-              :type,
-              :conductor,
-              :core_pair,
-
-              :size,
-              :voltage_grade,
-              :standard_is,
-
-              :bundle_size,
-              :unit,
-              :typical_application,
-
-              :brand,
-              :hsn,
-              :item_description,
-
-              :serial_no,
-              :batch_no,
               CAST(:specification AS JSONB),
-
               :ordered_quantity,
-
               :unit_price,
               :gst_percent,
               :gst_amount,
-
               :subtotal,
               :total_amount
 
             )
             `,
             {
+
               replacements: {
+
+                ...product,
 
                 sales_order_id: salesOrder.id,
 
                 stock_id: item.stock_id,
 
-                category: item.category ?? null,
-
-                sub_category:
-                  item.sub_category ?? null,
-
-                product_name: item.product_name,
-
-                item_code: item.item_code ?? null,
-
-                sku: item.sku ?? null,
-
-                model_no: item.model_no ?? null,
-
-                material_grade:
-                  item.material_grade ?? null,
-
-                color: item.color ?? null,
-
-                insulation_sheath:
-                  item.insulation_sheath ?? null,
-
-                type: item.type ?? null,
-
-                conductor: item.conductor ?? null,
-
-                core_pair: item.core_pair ?? null,
-
-                size: item.size ?? null,
-
-                voltage_grade:
-                  item.voltage_grade ?? null,
-
-                standard_is:
-                  item.standard_is ?? null,
-
-                bundle_size:
-                  item.bundle_size ?? null,
-
-                unit: item.unit ?? null,
-
-                typical_application:
-                  item.typical_application ?? null,
-
-                brand: item.brand ?? null,
-
-                hsn: item.hsn ?? null,
-
-                item_description:
-                  item.item_description ?? null,
-
-                serial_no:
-                  item.serial_no ?? null,
-
-                batch_no:
-                  item.batch_no ?? null,
-
-                specification:
-                  JSON.stringify(
-                    item.specification ?? {}
-                  ),
+                specification: JSON.stringify(
+                  item.specification ?? {}
+                ),
 
                 ordered_quantity: item.quantity,
 
@@ -839,18 +1817,25 @@ exports.approveQuotation = api(
                 subtotal: item.subtotal,
 
                 total_amount: item.amount,
+
               },
 
               transaction,
+
             }
           );
+
         }
 
 
         return {
+
           quotation: qt,
+
           sales_order: salesOrder,
+
           created: true,
+
         };
 
       }
@@ -873,627 +1858,813 @@ exports.approveQuotation = api(
 );
 
 
-// Convert Quotation to Invoice
-exports.convertInvoice = api(
-  async (req, res, branch_id) => {
 
-    const invoice = await sequelize.transaction(
-      async (transaction) => {
 
-        const qt = await getDoc(
-          Quotation,
-          req,
-          transaction
-        );
+exports.getSalesDashboard = api(
+  async (req, res) => {
 
-        const existing = await Invoice.findOne({
-          where: {
-            quotation_id: qt.id,
-          },
-          transaction,
+    // =========================================
+    // 1. IDENTIFY USER
+    // =========================================
+
+    const user = req.user;
+
+    const requestedBranchId = req.query.branch_id
+      ? Number(req.query.branch_id)
+      : null;
+
+    const requestedCompanyId = req.query.company_id
+      ? Number(req.query.company_id)
+      : null;
+
+    // =========================================
+    // 2. VALIDATE INPUT
+    // =========================================
+
+    if (
+      requestedBranchId !== null &&
+      (!Number.isInteger(requestedBranchId) ||
+        requestedBranchId <= 0)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid branch_id"
+      });
+    }
+
+    if (
+      requestedCompanyId !== null &&
+      (!Number.isInteger(requestedCompanyId) ||
+        requestedCompanyId <= 0)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid company_id"
+      });
+    }
+
+    if (requestedBranchId && requestedCompanyId) {
+      return res.status(400).json({
+        success: false,
+        message: "Provide either branch_id or company_id, not both"
+      });
+    }
+
+    // =========================================
+    // 3. ACCESS CONTROL
+    // =========================================
+
+    const isSuperAdmin = user.role === "super_admin";
+    const isEmployee = user.role === "employee";
+
+    if (!isSuperAdmin && !isEmployee) {
+      return res.status(403).json({
+        success: false,
+        message: "Access denied"
+      });
+    }
+
+    if (isEmployee) {
+
+      if (
+        !user.is_active ||
+        user.permissions?.sales !== true
+      ) {
+        return res.status(403).json({
+          success: false,
+          message: "Sales permission required"
         });
+      }
 
-        if (existing) {
-          check(
-            existing.branch_id === branch_id &&
-            existing.v3_data,
-            "Invoice conflict",
-            409
-          );
-
-          return existing;
-        }
-
-        check(
-          qt.status === "approved",
-          "Approve quotation first",
-          409
-        );
-
-        const {
-          items,
-          total,
-          gst_amount,
-        } = qt.v3_data;
-
-        const client_id = qt.client_id;
-
-        check(
-          await Client.count({
-            where: {
-              id: client_id,
-              branch_id,
-              client_type: "CUSTOMER",
-            },
-            transaction,
-          }),
-          "Client unavailable",
-          409
-        );
-
-        const stocks = await Stock.findAll({
-          where: {
-            branch_id,
-            status: "GOOD",
-            id: items.map((item) => item.stock_id),
-          },
-
-          order: [["id", "ASC"]],
-          transaction,
-          lock: true,
+      if (!user.branch_id || !user.company_id) {
+        return res.status(403).json({
+          success: false,
+          message: "Company or branch not assigned"
         });
+      }
 
-        const byId = new Map(
-          stocks.map((stock) => [stock.id, stock])
-        );
+      // Employee can only access their own branch.
+      if (
+        requestedBranchId &&
+        requestedBranchId !== Number(user.branch_id)
+      ) {
+        return res.status(403).json({
+          success: false,
+          message: "You cannot access another branch"
+        });
+      }
 
-        const inv = await Invoice.create(
-          {
-            branch_id,
-            client_id,
+      // Employee cannot request company-wide data.
+      if (requestedCompanyId) {
+        return res.status(403).json({
+          success: false,
+          message: "Company-wide dashboard access denied"
+        });
+      }
 
-            quotation_id: qt.id,
-            quotation_no: qt.quotation_no,
+    }
 
-            invoice_no: `INV-${qt.quotation_no}`,
+    // =========================================
+    // 4. DETERMINE SCOPE
+    // =========================================
 
-            total_amount: total,
-            gst_amount,
-            status: "final",
+    let branchId = null;
+    let companyId = null;
 
-            v3_data: {
-              ...qt.v3_data,
-              invoiced_by: req.user.id,
-            },
-          },
-          { transaction }
-        );
+    if (isEmployee) {
 
-        for (const item of items) {
+      branchId = Number(user.branch_id);
+      companyId = Number(user.company_id);
 
-          const stock = byId.get(item.stock_id);
+    } else {
 
-          check(
-            stock && stock.quantity >= item.quantity,
-            "Stock unavailable for " + item.product_name,
-            409
-          );
+      branchId = requestedBranchId;
+      companyId = requestedCompanyId;
 
-          const quantity =
-            stock.quantity - item.quantity;
+      if (!branchId && !companyId) {
+        return res.status(400).json({
+          success: false,
+          message: "branch_id or company_id is required"
+        });
+      }
 
-          await stock.update(
-            {
-              quantity,
-              value: quantity * stock.rate,
-            },
-            { transaction }
-          );
+    }
 
-          await StockMovement.create(
-            {
-              branch_id,
-              stock_id: stock.id,
-              client_id,
+    // =========================================
+    // 5. PAGINATION & SEARCH
+    // =========================================
 
-              invoice_id: inv.id,
+    const page = Math.max(
+      1,
+      Number.parseInt(req.query.page, 10) || 1
+    );
 
-              type: "SALE",
-              quantity: item.quantity,
+    const limit = Math.min(
+      100,
+      Math.max(
+        1,
+        Number.parseInt(req.query.limit, 10) || 20
+      )
+    );
 
-              created_by: req.user.id,
+    const offset = (page - 1) * limit;
 
-              reference_type: "INVOICE",
-              reference_no: inv.invoice_no,
-            },
-            { transaction }
-          );
-        }
+    const search = String(
+      req.query.search || ""
+    ).trim();
 
-        await InvoiceItem.bulkCreate(
-          items.map((item) => ({
-            ...item,
-            invoice_id: inv.id,
-          })),
-          { transaction }
-        );
+    // =========================================
+    // 6. FETCH COMPLETE DASHBOARD
+    // =========================================
 
-        await ClientLedger.create(
-          {
-            branch_id,
-            client_id,
-            type: "SALE",
-            amount: total,
-            invoice_no: inv.invoice_no,
-          },
-          { transaction }
-        );
+    const result = await docQuery(
+      `
+      WITH scoped_branches AS (
 
-        await qt.update(
-          {
-            status: "invoiced",
-          },
-          { transaction }
-        );
+        SELECT
+          b.id,
+          b.company_id,
+          b.name AS branch_name,
+          b.code AS branch_code,
+          comp.company_name,
+          comp.company_code
 
-        return inv;
+        FROM public.branches b
+
+        INNER JOIN public.companies comp
+          ON comp.id = b.company_id
+
+        WHERE
+          (
+            :branch_id IS NULL
+            OR b.id = :branch_id
+          )
+
+          AND
+          (
+            :company_id IS NULL
+            OR b.company_id = :company_id
+          )
+
+      ),
+
+      dashboard_summary AS (
+
+        SELECT
+
+          (
+            SELECT COUNT(*)
+            FROM public.clients c
+
+            INNER JOIN scoped_branches sb
+              ON sb.id = c.branch_id
+
+          ) AS total_customers,
+
+          (
+            SELECT COUNT(*)
+            FROM public.quotations q
+
+            INNER JOIN scoped_branches sb
+              ON sb.id = q.branch_id
+
+            WHERE q.status = 'pending'
+
+          ) AS pending_quotations,
+
+          (
+            SELECT COUNT(*)
+            FROM public.v3_sales_orders so
+
+            INNER JOIN scoped_branches sb
+              ON sb.id = so.branch_id
+
+            WHERE so.status NOT IN (
+              'dispatched',
+              'completed',
+              'invoiced',
+              'cancelled'
+            )
+
+          ) AS active_sales_orders
+
+      ),
+
+      customer_summary AS (
+
+        SELECT
+
+          c.id AS client_id,
+          c.name AS customer_name,
+          c.client_code,
+          c.gst_number,
+
+          sb.id AS branch_id,
+          sb.branch_name,
+          sb.branch_code,
+          sb.company_id,
+          sb.company_name,
+          sb.company_code,
+
+          COUNT(so.id) AS total_sales_orders,
+
+          COALESCE(
+            SUM(so.total_amount),
+            0
+          ) AS total_order_value,
+
+          COUNT(so.id) FILTER (
+            WHERE so.status = 'invoiced'
+          ) AS total_invoiced,
+
+          COALESCE(
+            SUM(so.total_amount) FILTER (
+              WHERE so.status NOT IN (
+                'invoiced',
+                'cancelled'
+              )
+            ),
+            0
+          ) AS pending_value,
+
+          COUNT(*) FILTER (
+            WHERE EXISTS (
+              SELECT 1
+              FROM public.v3_sales_order_items i
+              WHERE i.sales_order_id = so.id
+              AND i.pending_packing_quantity > 0
+            )
+          ) AS action_required_count
+
+        FROM public.clients c
+
+        INNER JOIN scoped_branches sb
+          ON sb.id = c.branch_id
+
+        INNER JOIN public.v3_sales_orders so
+          ON so.client_id = c.id
+          AND so.branch_id = c.branch_id
+
+        WHERE
+
+          (
+            :search = ''
+
+            OR c.name ILIKE :search_pattern
+            OR c.client_code ILIKE :search_pattern
+            OR c.gst_number ILIKE :search_pattern
+
+            OR so.so_number ILIKE :search_pattern
+
+            OR sb.branch_name ILIKE :search_pattern
+            OR sb.branch_code ILIKE :search_pattern
+
+          )
+
+        GROUP BY
+
+          c.id,
+          c.name,
+          c.client_code,
+          c.gst_number,
+
+          sb.id,
+          sb.branch_name,
+          sb.branch_code,
+          sb.company_id,
+          sb.company_name,
+          sb.company_code
+
+      ),
+
+      paginated_customers AS (
+
+        SELECT
+          *,
+          COUNT(*) OVER() AS total_records
+
+        FROM customer_summary
+
+        ORDER BY client_id DESC, branch_id DESC
+
+        LIMIT :limit
+        OFFSET :offset
+
+      )
+
+      SELECT
+
+        ds.total_customers,
+        ds.pending_quotations,
+        ds.active_sales_orders,
+
+        pc.*,
+
+        COALESCE(
+
+          (
+
+            SELECT jsonb_agg(
+
+              jsonb_build_object(
+
+                'id', so.id,
+                'so_number', so.so_number,
+                'date', so.created_at,
+                'value', so.total_amount,
+                'status', so.status,
+
+                'quotation_id', so.quotation_id,
+
+                'pending_packing_items',
+
+                (
+                  SELECT COUNT(*)
+                  FROM public.v3_sales_order_items i
+
+                  WHERE i.sales_order_id = so.id
+                  AND i.pending_packing_quantity > 0
+                ),
+
+                'pending_dispatch_items',
+
+                (
+                  SELECT COUNT(*)
+                  FROM public.v3_sales_order_items i
+
+                  WHERE i.sales_order_id = so.id
+                  AND i.pending_dispatch_quantity > 0
+                ),
+
+                'action_required',
+
+                EXISTS (
+                  SELECT 1
+                  FROM public.v3_sales_order_items i
+
+                  WHERE i.sales_order_id = so.id
+                  AND i.pending_packing_quantity > 0
+                )
+
+              )
+
+              ORDER BY so.id DESC
+
+            )
+
+            FROM public.v3_sales_orders so
+
+            WHERE so.client_id = pc.client_id
+            AND so.branch_id = pc.branch_id
+
+          ),
+
+          '[]'::jsonb
+
+        ) AS sales_orders
+
+      FROM dashboard_summary ds
+
+      LEFT JOIN paginated_customers pc
+        ON TRUE
+
+      ORDER BY pc.client_id DESC
+
+      `,
+      {
+        branch_id: branchId,
+        company_id: companyId,
+        search,
+        search_pattern: `%${search}%`,
+        limit,
+        offset
       }
     );
 
-    return res.json({ invoice });
+    // =========================================
+    // 7. FORMAT RESPONSE
+    // =========================================
+
+    const summary = result[0] || {};
+
+    const total = Number(
+      summary.total_records || 0
+    );
+
+    const customers = result
+
+      .filter(row => row.client_id !== null)
+
+      .map(row => ({
+
+        client_id: row.client_id,
+        customer_name: row.customer_name,
+        client_code: row.client_code,
+        gst_number: row.gst_number,
+
+        company_id: row.company_id,
+        company_name: row.company_name,
+        company_code: row.company_code,
+
+        branch_id: row.branch_id,
+        branch_name: row.branch_name,
+        branch_code: row.branch_code,
+
+        total_sales_orders: Number(
+          row.total_sales_orders || 0
+        ),
+
+        total_order_value: Number(
+          row.total_order_value || 0
+        ),
+
+        total_invoiced: Number(
+          row.total_invoiced || 0
+        ),
+
+        pending_value: Number(
+          row.pending_value || 0
+        ),
+
+        action_required_count: Number(
+          row.action_required_count || 0
+        ),
+
+        sales_orders: row.sales_orders || []
+
+      }));
+
+    return res.status(200).json({
+
+      success: true,
+
+      message: "Sales dashboard fetched successfully",
+
+      scope: {
+        type: branchId ? "branch" : "company",
+        branch_id: branchId,
+        company_id: companyId
+      },
+
+      summary: {
+
+        total_customers: Number(
+          summary.total_customers || 0
+        ),
+
+        pending_quotations: Number(
+          summary.pending_quotations || 0
+        ),
+
+        active_sales_orders: Number(
+          summary.active_sales_orders || 0
+        ),
+
+        sales_returns: null
+
+      },
+
+      pagination: {
+
+        total,
+        page,
+        limit,
+
+        totalPages: Math.ceil(
+          total / limit
+        )
+
+      },
+
+      customers
+
+    });
+
   }
 );
 
 
-// Quotation and Invoice PDF
-function printDoc(doc, invoice) {
-  const pdf = new PDF({
-    size: "A4",
-    margin: 38,
-  });
 
-  const data = doc.v3_data;
+// =====================================================
+// 6. GET ALL SALES ORDERS
+// =====================================================
 
-  const number = invoice
-    ? doc.invoice_no
-    : doc.quotation_no;
+exports.getSalesOrders = api(
+  async (req, res, branch_id) => {
 
-  const parts = [];
+    branch_id = id(branch_id);
 
-  const ready = new Promise((resolve, reject) => {
-    pdf.on("data", (chunk) => parts.push(chunk));
+    const page = id(req.query.page || 1);
 
-    pdf.on("end", () => {
-      resolve(Buffer.concat(parts));
-    });
-
-    pdf.on("error", reject);
-  });
-
-  const heading = () => {
-    pdf.fillColor("#14365a")
-      .font("Helvetica-Bold")
-      .fontSize(16)
-      .text(
-        (invoice ? "INVOICE  " : "QUOTATION  ") +
-        number
-      );
-
-    pdf.font("Helvetica")
-      .fontSize(10)
-      .text([
-        data.branch.name,
-        data.branch.address,
-        data.branch.gst_number,
-        data.branch.contact_number,
-      ].filter(Boolean).join(" | "));
-
-    pdf.text(
-      "Date " +
-      new Date(doc.created_at)
-        .toISOString()
-        .slice(0, 10) +
-      (
-        invoice
-          ? "    QT " + doc.quotation_no
-          : doc.valid_till
-          ? "    Valid till " +
-            new Date(doc.valid_till)
-              .toISOString()
-              .slice(0, 10)
-          : ""
-      )
+    const limit = Math.min(
+      id(req.query.limit || 20),
+      100
     );
 
-    pdf.moveDown()
-      .text(
-        "Bill to: " +
-        [
-          data.client.name,
-          data.client.address,
-          data.client.gst_number,
-        ].filter(Boolean).join(" | ")
-      )
-      .moveDown();
-  };
+    const offset = (page - 1) * limit;
 
-  heading();
+    const status = req.query.status || null;
 
-  const properties = fields.filter(
-    (key) =>
-      !["item", "hsn", "unit", "gst_percent"].includes(key)
-  );
+    const search = String(
+      req.query.search || ""
+    ).trim();
 
-  data.items.forEach((item, index) => {
 
-    if (pdf.y > 670) {
-      pdf.addPage();
-      heading();
-    }
+    const allowedStatuses = [
 
-    pdf.font("Helvetica-Bold")
-      .fontSize(11)
-      .fillColor("#14365a")
-      .text(
-        `${index + 1}. ${item.product_name}` +
-        `    HSN ${item.hsn || "-"}`
+      "pending",
+      "confirmed",
+      "on_hold",
+      "partially_packed",
+      "packed",
+      "partially_dispatched",
+      "dispatched",
+      "completed",
+      "invoiced",
+      "cancelled",
+
+    ];
+
+
+    if (status) {
+
+      check(
+        allowedStatuses.includes(status),
+        "Invalid sales order status"
       );
 
-    const description = properties
-      .filter((key) =>
-        item[key] != null && item[key] !== ""
-      )
-      .map((key) =>
-        key.replace(/_/g, " ") +
-        ": " +
+    }
+
+
+    const orders = await docQuery(
+      `
+      SELECT
+
+        so.*,
+
+        c.name AS customer_name,
+
+        c.phone AS customer_phone,
+
+        c.email AS customer_email,
+
+        c.client_code,
+
+        c.gst_number,
+
+        q.quotation_no,
+
         (
-          typeof item[key] === "object"
-            ? JSON.stringify(item[key])
-            : item[key]
+          so.status IN (
+            'dispatched',
+            'completed',
+            'invoiced'
+          )
+        ) AS completed,
+
+        (
+
+          SELECT COUNT(*)
+
+          FROM public.v3_sales_order_items i
+
+          WHERE i.sales_order_id = so.id
+
+        ) AS total_products,
+
+        (
+
+          SELECT COUNT(*)
+
+          FROM public.v3_sales_order_items i
+
+          WHERE i.sales_order_id = so.id
+
+          AND i.pending_packing_quantity > 0
+
+        ) AS pending_packing_items,
+
+        (
+
+          SELECT COUNT(*)
+
+          FROM public.v3_sales_order_items i
+
+          WHERE i.sales_order_id = so.id
+
+          AND i.pending_dispatch_quantity > 0
+
+        ) AS pending_dispatch_items,
+
+        (
+
+          SELECT COUNT(*)
+
+          FROM public.v3_packing_lists p
+
+          WHERE p.sales_order_id = so.id
+
+          AND p.status <> 'cancelled'
+
+        ) AS total_packing_lists,
+
+        (
+
+          SELECT COUNT(*)
+
+          FROM public.v3_packing_lists p
+
+          WHERE p.sales_order_id = so.id
+
+          AND p.approval_state = 'pending_approval'
+
+        ) AS pending_approval_count,
+
+        (
+
+          SELECT COUNT(*)
+
+          FROM public.v3_delivery_challans d
+
+          WHERE d.sales_order_id = so.id
+
+        ) AS total_delivery_challans,
+
+        (
+
+          SELECT COUNT(*)
+
+          FROM public.v3_packing_lists p
+
+          WHERE p.sales_order_id = so.id
+
+          AND p.approval_state = 'approved'
+
+        ) AS approved_dc_documents_count,
+
+        COUNT(*) OVER() AS total_records
+
+      FROM public.v3_sales_orders so
+
+      JOIN public.clients c
+
+        ON c.id = so.client_id
+
+        AND c.branch_id = so.branch_id
+LEFT JOIN public.quotations q
+
+  ON q.id = so.quotation_id
+
+  AND q.branch_id = so.branch_id
+
+      WHERE so.branch_id = :branch_id
+
+      AND (
+
+        :status IS NULL
+
+        OR so.status = :status
+
+        OR (
+
+          :status = 'completed'
+
+          AND so.status IN (
+            'dispatched',
+            'completed',
+            'invoiced'
+          )
+
         )
+
       )
-      .join("  |  ");
 
-    pdf.font("Helvetica")
-      .fontSize(9)
-      .fillColor("#475569")
-      .text(description);
+      AND (
 
-    pdf.fontSize(10)
-      .fillColor("#111827")
-      .text(
-        `${item.quantity} ${item.unit || ""}` +
-        ` x ${item.unit_price.toFixed(2)}` +
-        `    Base ${item.subtotal.toFixed(2)}` +
-        `    GST ${item.gst_percent}%` +
-        `    ${item.gst_amount.toFixed(2)}` +
-        `    INR ${item.amount.toFixed(2)}`
+        so.so_number ILIKE :search
+
+        OR c.name ILIKE :search
+
+        OR c.phone ILIKE :search
+
+        OR c.client_code ILIKE :search
+
+        OR q.quotation_no ILIKE :search
+
+        OR so.customer_po_number ILIKE :search
+
       )
-      .moveDown();
-  });
 
-  if (pdf.y > 720) {
-    pdf.addPage();
-  }
+      ORDER BY so.id DESC
 
-  pdf.font("Helvetica-Bold")
-    .fontSize(12)
-    .fillColor("#14365a")
-    .text(
-      `Subtotal ${data.subtotal.toFixed(2)}` +
-      `    GST ${data.gst_amount.toFixed(2)}` +
-      `    Total INR ${data.total.toFixed(2)}`,
+      LIMIT :limit
+
+      OFFSET :offset
+      `,
       {
-        align: "right",
+
+        branch_id,
+
+        status,
+
+        search: `%${search}%`,
+
+        limit,
+
+        offset,
+
       }
     );
 
-  pdf.end();
 
-  return ready;
-}
-
-
-// Quotation and Invoice List, Details and PDF
-for (const [name, Model] of [
-  ["Quotation", Quotation],
-  ["Invoice", Invoice],
-]) {
-
-  exports["list" + name + "s"] = api(
-    async (req, res, branch_id) => {
-
-      const data = await Model.findAll({
-        where: {
-          branch_id,
-
-          v3_data: {
-            [Op.ne]: null,
-          },
-        },
-
-        attributes: {
-          exclude: ["v3_data"],
-        },
-
-        order: [["id", "DESC"]],
-
-        limit: 50,
-
-        offset: (id(req.query.page ?? 1) - 1) * 50,
-      });
-
-      return res.json({ data });
-    }
-  );
-
-  exports["get" + name] = api(
-    async (req, res) => {
-      const data = await getDoc(Model, req);
-
-      return res.json({ data });
-    }
-  );
-
-  exports[name.toLowerCase() + "Pdf"] = api(
-    async (req, res) => {
-
-      const doc = await getDoc(Model, req);
-
-      const file = await printDoc(
-        doc,
-        Model === Invoice
-      );
-
-      return res.type("application/pdf").send(file);
-    }
-  );
-}
-
-/* =====================================================
-   1. CREATE CUSTOMER
-===================================================== */
-
-exports.createClient = api(async (req, res, branch_id) => {
-
-  branch_id = id(branch_id);
-
-  const read = (key, max = 255) => {
-
-    const value = req.body?.[key] ?? "";
-
-    check(
-      typeof value === "string" &&
-      value.trim().length <= max,
-      "Invalid " + key
+    const total = Number(
+      orders[0]?.total_records || 0
     );
 
-    return value.trim() || null;
-  };
 
-  const name =
-    read("company_name") ||
-    read("contact_person") ||
-    read("name");
+    return res.status(200).json({
 
-  check(
-    name,
-    "Company name or contact person is required"
-  );
+      success: true,
 
-  const phone = read("phone");
+      message: "Sales orders fetched successfully",
 
-  const email = read("email");
+      pagination: {
 
-  const address = read("address", 2000);
+        total,
 
-  const po_number = read("po_number");
+        page,
 
-  const gst_number =
-    read("gst_number", 15)?.toUpperCase() || null;
+        limit,
 
+        totalPages: Math.ceil(total / limit),
 
-  const client = await sequelize.transaction(
-    async (transaction) => {
-
-      /* =============================================
-         CHECK ACTIVE BRANCH
-      ============================================= */
-
-      const branch = await Branch.findOne({
-        where: {
-          id: branch_id,
-          status: "ACTIVE",
-        },
-
-        transaction,
-        lock: true,
-      });
-
-      check(
-        branch,
-        "Active store not found",
-        403
-      );
-
-
-      /* =============================================
-         AUTO GENERATE CLIENT CODE
-      ============================================= */
-
-      const [row] = await sequelize.query(
-        `
-        SELECT
-          COALESCE(
-            MAX(
-              split_part(client_code, '-', 2)::bigint
-            ),
-            0
-          ) + 1 AS n
-
-        FROM public.clients
-
-        WHERE branch_id = :branch_id
-        AND client_code ~ :pattern
-        `,
-        {
-          replacements: {
-            branch_id,
-            pattern: "^BR" + branch_id + "-[0-9]+$",
-          },
-
-          type: sequelize.QueryTypes.SELECT,
-
-          transaction,
-        }
-      );
-
-      const client_code =
-        "BR" +
-        branch_id +
-        "-" +
-        String(row.n).padStart(4, "0");
-
-
-      /* =============================================
-         CREATE CUSTOMER
-      ============================================= */
-
-      return Client.create(
-        {
-          name,
-          phone,
-          email,
-          address,
-          po_number,
-          gst_number,
-          branch_id,
-          client_code,
-          client_type: "CUSTOMER",
-        },
-        {
-          transaction,
-        }
-      );
-    }
-  );
-
-
-  return res.status(201).json({
-    message: "Client created successfully",
-    client,
-  });
-
-});
-
-
-/* =====================================================
-   2. GET ALL CUSTOMERS + SEARCH
-===================================================== */
-
-exports.listClients = api(async (req, res, branch_id) => {
-
-  const where = {
-    branch_id: id(branch_id),
-    client_type: "CUSTOMER",
-  };
-
-  const search = String(
-    req.query.search || ""
-  ).trim();
-
-  check(
-    search.length <= 255,
-    "Search too long"
-  );
-
-
-  /* =============================================
-     SEARCH CUSTOMER
-  ============================================= */
-
-  if (search) {
-
-    const keys = [
-      "name",
-      "phone",
-      "email",
-      "address",
-      "client_code",
-      "gst_number",
-    ];
-
-    where[Op.or] = keys.map((key) => ({
-      [key]: {
-        [Op.iLike]:
-          "%" +
-          search.replace(/[\\%_]/g, "\\$&") +
-          "%",
       },
-    }));
+
+      orders,
+
+    });
+
   }
+);
 
 
-  /* =============================================
-     FETCH CUSTOMERS
-  ============================================= */
-
-  const clients = await Client.findAll({
-
-    where,
-
-    attributes: [
-      "id",
-      "client_code",
-      "name",
-      "phone",
-      "email",
-      "address",
-      "gst_number",
-      "po_number",
-      "credit_limit",
-      "branch_id",
-      "created_at",
-      "updated_at",
-
-      [
-        sequelize.col("branch.name"),
-        "branch_name",
-      ],
-    ],
-
-    include: [
-      {
-        model: Branch,
-        as: "branch",
-        attributes: [],
-      },
-    ],
-
-    order: [["id", "DESC"]],
-
-    raw: true,
-  });
-
-
-  return res.status(200).json({
-    total: clients.length,
-    clients,
-  });
-
-});
-
-/* =====================================================
-   SINGLE SALES ORDER DETAILS
-===================================================== */
+// =====================================================
+// 7. SINGLE SALES ORDER DETAILS
+// =====================================================
 
 exports.getSingleSalesOrder = api(
   async (req, res, branch_id) => {
 
-    const sales_order_id = id(req.params.id);
+    const params = {
+
+      sales_order_id: id(req.params.id),
+
+      branch_id: id(branch_id),
+
+    };
 
 
-    const [order] = await sequelize.query(
+    const [order] = await docQuery(
       `
       SELECT
 
@@ -1519,24 +2690,17 @@ exports.getSingleSalesOrder = api(
 
         AND c.branch_id = so.branch_id
 
-      JOIN public.quotations q
+  LEFT JOIN public.quotations q
 
-        ON q.id = so.quotation_id
+  ON q.id = so.quotation_id
 
-        AND q.branch_id = so.branch_id
+  AND q.branch_id = so.branch_id
 
       WHERE so.id = :sales_order_id
 
       AND so.branch_id = :branch_id
       `,
-      {
-        replacements: {
-          sales_order_id,
-          branch_id,
-        },
-
-        type: QueryTypes.SELECT,
-      }
+      params
     );
 
 
@@ -1547,70 +2711,56 @@ exports.getSingleSalesOrder = api(
     );
 
 
-    const items = await sequelize.query(
-      `
-      SELECT *
+    const [
+      items,
+      packing_lists,
+      delivery_challans,
+    ] = await Promise.all([
 
-      FROM public.v3_sales_order_items
+      docQuery(
+        `
+        SELECT *
 
-      WHERE sales_order_id = :sales_order_id
+        FROM public.v3_sales_order_items
 
-      ORDER BY id ASC
-      `,
-      {
-        replacements: {
-          sales_order_id,
-        },
+        WHERE sales_order_id = :sales_order_id
 
-        type: QueryTypes.SELECT,
-      }
-    );
+        ORDER BY id ASC
+        `,
+        params
+      ),
 
+      docQuery(
+        `
+        SELECT *
 
-    const packing_lists = await sequelize.query(
-      `
-      SELECT *
+        FROM public.v3_packing_lists
 
-      FROM public.v3_packing_lists
+        WHERE sales_order_id = :sales_order_id
 
-      WHERE sales_order_id = :sales_order_id
+        AND branch_id = :branch_id
 
-      AND branch_id = :branch_id
+        ORDER BY id DESC
+        `,
+        params
+      ),
 
-      ORDER BY id DESC
-      `,
-      {
-        replacements: {
-          sales_order_id,
-          branch_id,
-        },
+      docQuery(
+        `
+        SELECT *
 
-        type: QueryTypes.SELECT,
-      }
-    );
+        FROM public.v3_delivery_challans
 
+        WHERE sales_order_id = :sales_order_id
 
-    const delivery_challans = await sequelize.query(
-      `
-      SELECT *
+        AND branch_id = :branch_id
 
-      FROM public.v3_delivery_challans
+        ORDER BY id DESC
+        `,
+        params
+      ),
 
-      WHERE sales_order_id = :sales_order_id
-
-      AND branch_id = :branch_id
-
-      ORDER BY id DESC
-      `,
-      {
-        replacements: {
-          sales_order_id,
-          branch_id,
-        },
-
-        type: QueryTypes.SELECT,
-      }
-    );
+    ]);
 
 
     return res.status(200).json({
@@ -1622,8 +2772,13 @@ exports.getSingleSalesOrder = api(
         ...order,
 
         completed: [
+
           "dispatched",
+
+          "completed",
+
           "invoiced",
+
         ].includes(order.status),
 
         items,
@@ -1632,6 +2787,22 @@ exports.getSingleSalesOrder = api(
 
         delivery_challans,
 
+        approved_dc_documents: packing_lists
+
+          .filter(
+            (pl) => pl.approval_state === "approved"
+          )
+
+          .map((pl) => ({
+
+            packing_list_id: pl.id,
+
+            number: pl.print_dc_number,
+
+            date: pl.print_dc_date,
+
+          })),
+
       },
 
     });
@@ -1639,19 +2810,14 @@ exports.getSingleSalesOrder = api(
   }
 );
 
-/* =====================================================
-   SALES ORDER ACTIONS
 
-   confirm
-   hold
-   resume
-   cancel
-===================================================== */
+// =====================================================
+// 8. SALES ORDER STATUS UPDATE
+// CONFIRM / HOLD / RESUME / CANCEL
+// =====================================================
 
 exports.updateSalesOrderStatus = api(
   async (req, res, branch_id) => {
-
-    const sales_order_id = id(req.params.id);
 
     const action = String(
       req.params.action
@@ -1659,24 +2825,35 @@ exports.updateSalesOrderStatus = api(
 
     const body = req.body || {};
 
-    const allowedActions = [
-      "confirm",
-      "hold",
-      "resume",
-      "cancel",
-    ];
-
-
     check(
-      allowedActions.includes(action),
+
+      [
+        "confirm",
+        "hold",
+        "resume",
+        "cancel",
+      ].includes(action),
+
       "Invalid sales order action"
+
     );
 
 
     const result = await sequelize.transaction(
       async (transaction) => {
 
-        const [order] = await sequelize.query(
+        const params = {
+
+          sales_order_id: id(req.params.id),
+
+          branch_id: id(branch_id),
+
+          user_id: req.user.id,
+
+        };
+
+
+        const [order] = await docQuery(
           `
           SELECT *
 
@@ -1688,16 +2865,8 @@ exports.updateSalesOrderStatus = api(
 
           FOR UPDATE
           `,
-          {
-            replacements: {
-              sales_order_id,
-              branch_id,
-            },
-
-            type: QueryTypes.SELECT,
-
-            transaction,
-          }
+          params,
+          transaction
         );
 
 
@@ -1708,22 +2877,10 @@ exports.updateSalesOrderStatus = api(
         );
 
 
-        let query;
-
-        const replacements = {
-
-          sales_order_id,
-
-          branch_id,
-
-          user_id: req.user.id,
-
-        };
+        let update;
 
 
-        // =============================================
         // CONFIRM SALES ORDER
-        // =============================================
 
         if (action === "confirm") {
 
@@ -1734,114 +2891,75 @@ exports.updateSalesOrderStatus = api(
           );
 
 
-          query = `
-            UPDATE public.v3_sales_orders
+          const keys = [
 
-            SET
+            "customer_po_number",
 
-              status = 'confirmed',
+            "shipping_address",
 
-              confirmed_by = :user_id,
+            "billing_address",
 
-              confirmed_at = NOW(),
+            "payment_terms",
 
-              customer_po_number =
-                COALESCE(
-                  :customer_po_number,
-                  customer_po_number
-                ),
+            "place_of_supply",
 
-              shipping_address =
-                COALESCE(
-                  :shipping_address,
-                  shipping_address
-                ),
+            "expected_delivery_date",
 
-              billing_address =
-                COALESCE(
-                  :billing_address,
-                  billing_address
-                ),
+            "remarks",
 
-              payment_terms =
-                COALESCE(
-                  :payment_terms,
-                  payment_terms
-                ),
+          ];
 
-              place_of_supply =
-                COALESCE(
-                  :place_of_supply,
-                  place_of_supply
-                ),
 
-              expected_delivery_date =
-                COALESCE(
-                  :expected_delivery_date,
-                  expected_delivery_date
-                ),
+          for (const key of keys) {
 
-              remarks =
-                COALESCE(
-                  :remarks,
-                  remarks
-                ),
+            params[key] = body[key] || null;
 
-              updated_at = NOW()
+          }
 
-            WHERE id = :sales_order_id
 
-            AND branch_id = :branch_id
+          update = `
 
-            RETURNING *
+            status = 'confirmed',
+
+            confirmed_by = :user_id,
+
+            confirmed_at = NOW(),
+
+            ${keys.map(
+              (key) =>
+                key + " = COALESCE(:" +
+                key + ", " + key + ")"
+            ).join(", ")}
+
           `;
-
-
-          Object.assign(replacements, {
-
-            customer_po_number:
-              body.customer_po_number || null,
-
-            shipping_address:
-              body.shipping_address || null,
-
-            billing_address:
-              body.billing_address || null,
-
-            payment_terms:
-              body.payment_terms || null,
-
-            place_of_supply:
-              body.place_of_supply || null,
-
-            expected_delivery_date:
-              body.expected_delivery_date || null,
-
-            remarks:
-              body.remarks || null,
-
-          });
 
         }
 
 
-        // =============================================
         // HOLD SALES ORDER
-        // =============================================
 
         if (action === "hold") {
 
           check(
+
             [
+
               "pending",
+
               "confirmed",
+
               "partially_packed",
+
               "packed",
+
               "partially_dispatched",
+
             ].includes(order.status),
 
             "Cannot hold this sales order",
+
             409
+
           );
 
 
@@ -1849,40 +2967,28 @@ exports.updateSalesOrderStatus = api(
             typeof body.hold_reason === "string" &&
             body.hold_reason.trim(),
 
-            "Hold reason is required"
+            "Hold reason required"
           );
 
 
-          query = `
-            UPDATE public.v3_sales_orders
-
-            SET
-
-              previous_status = status,
-
-              status = 'on_hold',
-
-              hold_reason = :hold_reason,
-
-              updated_at = NOW()
-
-            WHERE id = :sales_order_id
-
-            AND branch_id = :branch_id
-
-            RETURNING *
-          `;
-
-
-          replacements.hold_reason =
+          params.hold_reason =
             body.hold_reason.trim();
+
+
+          update = `
+
+            previous_status = status,
+
+            status = 'on_hold',
+
+            hold_reason = :hold_reason
+
+          `;
 
         }
 
 
-        // =============================================
         // RESUME SALES ORDER
-        // =============================================
 
         if (action === "resume") {
 
@@ -1891,62 +2997,88 @@ exports.updateSalesOrderStatus = api(
             order.previous_status,
 
             "Sales order is not on hold",
+
             409
           );
 
 
-          query = `
-            UPDATE public.v3_sales_orders
+          update = `
 
-            SET
+            status = previous_status,
 
-              status = previous_status,
+            previous_status = NULL,
 
-              previous_status = NULL,
+            hold_reason = NULL
 
-              hold_reason = NULL,
-
-              updated_at = NOW()
-
-            WHERE id = :sales_order_id
-
-            AND branch_id = :branch_id
-
-            RETURNING *
           `;
 
         }
 
 
-        // =============================================
         // CANCEL SALES ORDER
-        // =============================================
 
         if (action === "cancel") {
 
           check(
+
             [
+
               "pending",
+
               "confirmed",
+
               "on_hold",
+
               "partially_packed",
+
               "packed",
+
             ].includes(order.status),
 
             "Sales order cannot be cancelled",
+
             409
+
           );
 
 
           check(
-            typeof body.cancellation_reason === "string" &&
+
+            typeof body.cancellation_reason ===
+              "string" &&
+
             body.cancellation_reason.trim(),
 
             "Cancellation reason required"
+
           );
 
 
-          const [dispatched] = await sequelize.query(
+          const [issued] = await docQuery(
+            `
+            SELECT id
+
+            FROM public.v3_packing_lists
+
+            WHERE sales_order_id = :sales_order_id
+
+            AND approval_state = 'approved'
+
+            LIMIT 1
+            `,
+            params,
+            transaction
+          );
+
+
+          check(
+            !issued,
+            "Order has an issued DC",
+            409
+          );
+
+
+          const [dispatched] = await docQuery(
             `
             SELECT id
 
@@ -1958,15 +3090,8 @@ exports.updateSalesOrderStatus = api(
 
             LIMIT 1
             `,
-            {
-              replacements: {
-                sales_order_id,
-              },
-
-              type: QueryTypes.SELECT,
-
-              transaction,
-            }
+            params,
+            transaction
           );
 
 
@@ -1977,13 +3102,15 @@ exports.updateSalesOrderStatus = api(
           );
 
 
-          await sequelize.query(
+          await docQuery(
             `
             UPDATE public.v3_packing_lists
 
             SET
 
               status = 'cancelled',
+
+              approval_state = 'cancelled',
 
               updated_at = NOW()
 
@@ -1992,19 +3119,17 @@ exports.updateSalesOrderStatus = api(
             AND branch_id = :branch_id
 
             AND status = 'packed'
-            `,
-            {
-              replacements: {
-                sales_order_id,
-                branch_id,
-              },
 
-              transaction,
-            }
+            AND approval_state = 'pending_approval'
+
+            RETURNING id
+            `,
+            params,
+            transaction
           );
 
 
-          await sequelize.query(
+          await docQuery(
             `
             UPDATE public.v3_sales_order_items
 
@@ -2017,58 +3142,53 @@ exports.updateSalesOrderStatus = api(
               updated_at = NOW()
 
             WHERE sales_order_id = :sales_order_id
-            `,
-            {
-              replacements: {
-                sales_order_id,
-              },
 
-              transaction,
-            }
+            RETURNING id
+            `,
+            params,
+            transaction
           );
 
 
-          query = `
-            UPDATE public.v3_sales_orders
-
-            SET
-
-              status = 'cancelled',
-
-              cancellation_reason =
-                :cancellation_reason,
-
-              previous_status = NULL,
-
-              hold_reason = NULL,
-
-              updated_at = NOW()
-
-            WHERE id = :sales_order_id
-
-            AND branch_id = :branch_id
-
-            RETURNING *
-          `;
-
-
-          replacements.cancellation_reason =
+          params.cancellation_reason =
             body.cancellation_reason.trim();
+
+
+          update = `
+
+            status = 'cancelled',
+
+            cancellation_reason =
+              :cancellation_reason,
+
+            previous_status = NULL,
+
+            hold_reason = NULL
+
+          `;
 
         }
 
 
-        const [updatedOrder] =
-          await sequelize.query(
-            query,
-            {
-              replacements,
+        const [updatedOrder] = await docQuery(
+          `
+          UPDATE public.v3_sales_orders
 
-              type: QueryTypes.SELECT,
+          SET
 
-              transaction,
-            }
-          );
+            ${update},
+
+            updated_at = NOW()
+
+          WHERE id = :sales_order_id
+
+          AND branch_id = :branch_id
+
+          RETURNING *
+          `,
+          params,
+          transaction
+        );
 
 
         return updatedOrder;
@@ -2090,50 +3210,309 @@ exports.updateSalesOrderStatus = api(
   }
 );
 
-/* =====================================================
-   CREATE PACKING LIST
-===================================================== */
+
+// =====================================================
+// DOCUMENT DEFAULT DECLARATIONS
+// =====================================================
+
+const declarations = [
+
+  "This is Computer Generated Document, No need to signature.",
+
+  "Any dispute among the parties shall be settled subject to the New Delhi Jurisdiction only.",
+
+  "The ownership of the consignment shall not be transferred to consignee till the receipt of the full payment.",
+
+  "No warranty on burnt & physical damage.",
+
+  "This is challan only. Final Invoice will be raised at the time of dispatch of goods.",
+
+];
+
+
+// =====================================================
+// COMMON DOCUMENT SNAPSHOT
+// =====================================================
+
+async function v3Snapshot(
+  order,
+  items,
+  options = {},
+  transaction
+) {
+
+  const [party] = await docQuery(
+    `
+    SELECT
+
+      to_jsonb(b) AS b,
+
+      to_jsonb(c) AS c,
+
+      to_jsonb(u) AS u
+
+    FROM public.branches b
+
+    JOIN public.companies c
+
+      ON c.id = b.company_id
+
+    JOIN public.clients u
+
+      ON u.id = :client
+
+      AND u.branch_id = b.id
+
+    WHERE b.id = :branch
+    `,
+    {
+
+      client: order.client_id,
+
+      branch: order.branch_id,
+
+    },
+    transaction
+  );
+
+
+  check(
+    party,
+    "Company, branch or customer unavailable",
+    409
+  );
+
+
+  const { b, c, u } = party;
+
+
+  check(
+    options &&
+    typeof options === "object" &&
+    !Array.isArray(options),
+
+    "Invalid print fields"
+  );
+
+
+  const opt = (key, fallback = "") => {
+
+    const value = options[key] ?? fallback ?? "";
+
+    check(
+
+      ["string", "number"].includes(typeof value) &&
+      String(value).length <= 500,
+
+      "Invalid " + key
+
+    );
+
+    return String(value).trim();
+
+  };
+
+
+  const address = (data) => [
+
+    data.address,
+
+    data.city,
+
+    data.state,
+
+    data.pincode,
+
+  ].filter(Boolean).join(", ");
+
+
+  const documentDeclarations =
+    options.declarations ?? declarations;
+
+
+  check(
+
+    Array.isArray(documentDeclarations) &&
+
+    documentDeclarations.length <= 8 &&
+
+    documentDeclarations.every(
+      (text) =>
+        typeof text === "string" &&
+        text.length <= 250
+    ),
+
+    "Invalid declarations"
+
+  );
+
+
+  return {
+
+    company: c.company_name,
+
+    office: address(c),
+
+    from: address(b) || address(c),
+
+    cin: opt("cin", c.cin || c.cin_number),
+
+    email: c.email || b.email,
+
+    gstin: b.gst_number || c.gst_number,
+
+    logo: c.logo,
+
+    client_code: u.client_code,
+
+    customer: u.name,
+
+    customer_gst: u.gst_number,
+
+    billing: order.billing_address || u.address,
+
+    shipping: order.shipping_address || u.address,
+
+    place: order.place_of_supply,
+
+    so_number: order.so_number,
+
+    so_date: order.so_date || order.created_at,
+
+    reference: opt(
+      "reference",
+      order.customer_po_number
+    ),
+
+    bill_state: opt(
+      "bill_state",
+      u.gst_number?.slice(0, 2)
+    ),
+
+    ship_state: opt("ship_state"),
+
+    payment: order.payment_terms,
+
+    reverse: opt("reverse"),
+
+    other: opt("other"),
+
+    tax_label: opt("tax_label", "GST"),
+
+    remarks: opt("remarks", order.remarks),
+
+    declarations: documentDeclarations,
+
+    items: items.map((item) => ({
+
+      ...item,
+
+      quantity:
+        item.quantity ?? item.ordered_quantity,
+
+      balance: item.balance ?? 0,
+
+    })),
+
+  };
+
+}
+
+
+// =====================================================
+// 9. CREATE PACKING LIST
+// AUTO SEND TO SUPER ADMIN APPROVAL
+// =====================================================
 
 exports.createPackingList = api(
   async (req, res, branch_id) => {
 
+    branch_id = id(branch_id);
+
     const sales_order_id = id(req.params.id);
 
     const {
+
       items,
+
       request_id,
+
       total_packages = 1,
+
       remarks,
+
+      print_fields = {},
+
     } = req.body || {};
 
 
     check(
+
       typeof request_id === "string" &&
       request_id.trim() &&
       request_id.length <= 100,
 
       "Valid request_id required"
+
     );
 
 
     check(
+
       Array.isArray(items) &&
       items.length > 0 &&
       items.length <= 500,
 
       "Packing items required"
+
+    );
+
+
+    check(
+      remarks == null ||
+      (
+        typeof remarks === "string" &&
+        remarks.length <= 500
+      ),
+
+      "Invalid remarks"
     );
 
 
     const packageCount = id(total_packages);
 
 
+    const stockIds = items.map(
+      (item) => id(item?.stock_id)
+    );
+
+
+    check(
+
+      new Set(stockIds).size === stockIds.length,
+
+      "Combine repeated stock entries"
+
+    );
+
+
     const result = await sequelize.transaction(
       async (transaction) => {
 
-        // Lock Sales Order
+        const params = {
 
-        const [order] = await sequelize.query(
+          sales_order_id,
+
+          branch_id,
+
+          request_id: request_id.trim(),
+
+        };
+
+
+        // LOCK SALES ORDER
+
+        const [order] = await docQuery(
           `
           SELECT *
 
@@ -2145,16 +3524,8 @@ exports.createPackingList = api(
 
           FOR UPDATE
           `,
-          {
-            replacements: {
-              sales_order_id,
-              branch_id,
-            },
-
-            type: QueryTypes.SELECT,
-
-            transaction,
-          }
+          params,
+          transaction
         );
 
 
@@ -2165,21 +3536,7 @@ exports.createPackingList = api(
         );
 
 
-        check(
-          [
-            "confirmed",
-            "partially_packed",
-            "partially_dispatched",
-          ].includes(order.status),
-
-          "Sales order unavailable for packing",
-          409
-        );
-
-
-        // Duplicate packing prevention
-
-        const [existing] = await sequelize.query(
+        const [existing] = await docQuery(
           `
           SELECT id
 
@@ -2189,18 +3546,8 @@ exports.createPackingList = api(
 
           AND request_id = :request_id
           `,
-          {
-            replacements: {
-
-              sales_order_id,
-
-              request_id: request_id.trim(),
-            },
-
-            type: QueryTypes.SELECT,
-
-            transaction,
-          }
+          params,
+          transaction
         );
 
 
@@ -2211,18 +3558,35 @@ exports.createPackingList = api(
         );
 
 
-        // Generate Packing Number
+        check(
 
-        const [sequence] = await sequelize.query(
+          [
+
+            "confirmed",
+
+            "partially_packed",
+
+            "partially_dispatched",
+
+          ].includes(order.status),
+
+          "Sales order unavailable for packing",
+
+          409
+
+        );
+
+
+        // GENERATE PACKING LIST NUMBER
+
+        const [sequence] = await docQuery(
           `
           SELECT nextval(
             'public.v3_packing_seq'
           ) AS number
           `,
-          {
-            type: QueryTypes.SELECT,
-            transaction,
-          }
+          {},
+          transaction
         );
 
 
@@ -2231,9 +3595,9 @@ exports.createPackingList = api(
           String(sequence.number).padStart(4, "0");
 
 
-        // Create Packing List
+        // CREATE PACKING LIST
 
-        const [packing] = await sequelize.query(
+        const [packing] = await docQuery(
           `
           INSERT INTO public.v3_packing_lists (
 
@@ -2253,7 +3617,9 @@ exports.createPackingList = api(
 
             request_id,
 
-            status
+            status,
+
+            approval_state
 
           )
 
@@ -2275,52 +3641,48 @@ exports.createPackingList = api(
 
             :request_id,
 
-            'packed'
+            'packed',
+
+            'pending_approval'
 
           )
 
           RETURNING *
           `,
           {
-            replacements: {
 
-              packing_number,
+            ...params,
 
-              sales_order_id,
+            packing_number,
 
-              branch_id,
+            client_id: order.client_id,
 
-              client_id: order.client_id,
+            total_packages: packageCount,
 
-              total_packages: packageCount,
+            packed_by: req.user.id,
 
-              packed_by: req.user.id,
+            remarks: remarks || null,
 
-              remarks: remarks || null,
-
-              request_id: request_id.trim(),
-            },
-
-            type: QueryTypes.SELECT,
-
-            transaction,
-          }
+          },
+          transaction
         );
 
 
         const packedItems = [];
 
+        const lines = [];
 
-        // Process each packing item
+
+        // PROCESS PACKING ITEMS
 
         for (const item of items) {
 
-          const stock_id = id(item?.stock_id);
+          const stock_id = id(item.stock_id);
 
-          const quantity = id(item?.quantity);
+          const quantity = id(item.quantity);
 
 
-          const [product] = await sequelize.query(
+          const [product] = await docQuery(
             `
             SELECT *
 
@@ -2333,17 +3695,13 @@ exports.createPackingList = api(
             FOR UPDATE
             `,
             {
-              replacements: {
 
-                sales_order_id,
+              sales_order_id,
 
-                stock_id,
-              },
+              stock_id,
 
-              type: QueryTypes.SELECT,
-
-              transaction,
-            }
+            },
+            transaction
           );
 
 
@@ -2354,109 +3712,104 @@ exports.createPackingList = api(
           );
 
 
+          const remaining = Number(
+            product.pending_packing_quantity
+          );
+
+
           check(
-            quantity <=
-              Number(product.pending_packing_quantity),
+
+            quantity <= remaining,
 
             "Only " +
-              product.pending_packing_quantity +
+              remaining +
               " quantity remaining for " +
               product.product_name,
 
             409
+
           );
 
 
-          // Create packing item
+          const [packedItem] = await docQuery(
+            `
+            INSERT INTO public.v3_packing_list_items (
 
-          const [packedItem] =
-            await sequelize.query(
-              `
-              INSERT INTO public.v3_packing_list_items (
+              packing_list_id,
 
-                packing_list_id,
+              sales_order_item_id,
 
-                sales_order_item_id,
+              stock_id,
 
-                stock_id,
+              product_name,
 
-                product_name,
+              package_number,
 
-                package_number,
+              batch_no,
 
-                batch_no,
+              serial_no,
 
-                serial_no,
+              quantity,
 
-                quantity,
+              unit
 
-                unit
+            )
 
-              )
+            VALUES (
 
-              VALUES (
+              :packing_list_id,
 
-                :packing_list_id,
+              :sales_order_item_id,
 
-                :sales_order_item_id,
+              :stock_id,
 
-                :stock_id,
+              :product_name,
 
-                :product_name,
+              :package_number,
 
-                :package_number,
+              :batch_no,
 
-                :batch_no,
+              :serial_no,
 
-                :serial_no,
+              :quantity,
 
-                :quantity,
+              :unit
 
-                :unit
+            )
 
-              )
+            RETURNING *
+            `,
+            {
 
-              RETURNING *
-              `,
-              {
-                replacements: {
+              packing_list_id: packing.id,
 
-                  packing_list_id: packing.id,
+              sales_order_item_id: product.id,
 
-                  sales_order_item_id: product.id,
+              stock_id,
 
-                  stock_id,
+              product_name: product.product_name,
 
-                  product_name:
-                    product.product_name,
+              package_number:
+                item.package_number || null,
 
-                  package_number:
-                    item.package_number || null,
+              batch_no:
+                item.batch_no ||
+                product.batch_no ||
+                null,
 
-                  batch_no:
-                    item.batch_no ||
-                    product.batch_no ||
-                    null,
+              serial_no:
+                product.serial_no || null,
 
-                  serial_no:
-                    product.serial_no || null,
+              quantity,
 
-                  quantity,
+              unit: product.unit || null,
 
-                  unit: product.unit || null,
-
-                },
-
-                type: QueryTypes.SELECT,
-
-                transaction,
-              }
-            );
+            },
+            transaction
+          );
 
 
-          // Update Sales Order packed quantity
-
-          await sequelize.query(
+          await docQuery(
             `
             UPDATE public.v3_sales_order_items
 
@@ -2468,62 +3821,127 @@ exports.createPackingList = api(
               updated_at = NOW()
 
             WHERE id = :item_id
+
+            RETURNING id
             `,
             {
-              replacements: {
 
-                quantity,
+              quantity,
 
-                item_id: product.id,
-              },
+              item_id: product.id,
 
-              transaction,
-            }
+            },
+            transaction
           );
 
 
           packedItems.push(packedItem);
 
+
+          lines.push({
+
+            ...product,
+
+            quantity,
+
+            package_number:
+              packedItem.package_number,
+
+            batch_no:
+              packedItem.batch_no,
+
+            balance:
+              remaining - quantity,
+
+          });
+
         }
 
 
-        // Check remaining packing quantity
+        // SAVE PRINT SNAPSHOT
 
-        const [summary] = await sequelize.query(
+        const snapshot = await v3Snapshot(
+
+          order,
+
+          lines,
+
+          {
+
+            ...print_fields,
+
+            remarks: remarks || "",
+
+          },
+
+          transaction
+
+        );
+
+
+        const [updatedPacking] = await docQuery(
+          `
+          UPDATE public.v3_packing_lists
+
+          SET
+
+            print_snapshot =
+              CAST(:snapshot AS JSONB),
+
+            updated_at = NOW()
+
+          WHERE id = :packing_list_id
+
+          RETURNING *
+          `,
+          {
+
+            snapshot: JSON.stringify(snapshot),
+
+            packing_list_id: packing.id,
+
+          },
+          transaction
+        );
+
+
+        // CHECK REMAINING PACKING QUANTITY
+
+        const [summary] = await docQuery(
           `
           SELECT
 
             COUNT(*) FILTER (
+
               WHERE pending_packing_quantity > 0
+
             ) AS pending_items,
 
             COUNT(*) FILTER (
+
               WHERE dispatched_quantity > 0
+
             ) AS dispatched_items
 
           FROM public.v3_sales_order_items
 
           WHERE sales_order_id = :sales_order_id
           `,
-          {
-            replacements: {
-              sales_order_id,
-            },
-
-            type: QueryTypes.SELECT,
-
-            transaction,
-          }
+          params,
+          transaction
         );
 
 
         let status;
 
+
         if (Number(summary.dispatched_items) > 0) {
 
           status = "partially_dispatched";
 
-        } else if (Number(summary.pending_items) === 0) {
+        } else if (
+          Number(summary.pending_items) === 0
+        ) {
 
           status = "packed";
 
@@ -2534,9 +3952,7 @@ exports.createPackingList = api(
         }
 
 
-        // Update SO Status Automatically
-
-        const [updatedOrder] = await sequelize.query(
+        const [updatedOrder] = await docQuery(
           `
           UPDATE public.v3_sales_orders
 
@@ -2553,25 +3969,19 @@ exports.createPackingList = api(
           RETURNING *
           `,
           {
-            replacements: {
 
-              status,
+            ...params,
 
-              sales_order_id,
+            status,
 
-              branch_id,
-            },
-
-            type: QueryTypes.SELECT,
-
-            transaction,
-          }
+          },
+          transaction
         );
 
 
         return {
 
-          packing_list: packing,
+          packing_list: updatedPacking,
 
           items: packedItems,
 
@@ -2587,7 +3997,12 @@ exports.createPackingList = api(
 
       success: true,
 
-      message: "Packing list created successfully",
+      message:
+        "Packing list created and sent to Super Admin for approval",
+
+      approval_required: true,
+
+      approval_state: "pending_approval",
 
       ...result,
 
@@ -2596,17 +4011,15 @@ exports.createPackingList = api(
   }
 );
 
-/* =====================================================
-   GET PACKING LISTS
-===================================================== */
+
+// =====================================================
+// 10. GET SALES ORDER WISE PACKING LISTS
+// =====================================================
 
 exports.getPackingLists = api(
   async (req, res, branch_id) => {
 
-    const sales_order_id = id(req.params.id);
-
-
-    const packingLists = await sequelize.query(
+    const packingLists = await docQuery(
       `
       SELECT
 
@@ -2667,14 +4080,11 @@ exports.getPackingLists = api(
       ORDER BY pl.id DESC
       `,
       {
-        replacements: {
 
-          sales_order_id,
+        sales_order_id: id(req.params.id),
 
-          branch_id,
-        },
+        branch_id: id(branch_id),
 
-        type: QueryTypes.SELECT,
       }
     );
 
@@ -2692,19 +4102,24 @@ exports.getPackingLists = api(
   }
 );
 
-/* =====================================================
-   GET ALL SALES ORDERS
-   SEARCH + FILTER + PAGINATION
-===================================================== */
 
-exports.getSalesOrders = api(
-  async (req, res, branch_id) => {
+// =====================================================
+// 11. SUPER ADMIN PENDING PACKING LISTS
+// =====================================================
 
-    const status = req.query.status || null;
+exports.getPendingPackingLists = api(
+  async (req, res) => {
 
-    const search = String(
-      req.query.search || ""
-    ).trim();
+    check(
+
+      req.user.role === "super_admin",
+
+      "Only Super Admin can access pending approvals",
+
+      403
+
+    );
+
 
     const page = id(req.query.page || 1);
 
@@ -2715,40 +4130,48 @@ exports.getSalesOrders = api(
 
     const offset = (page - 1) * limit;
 
-
-    // Allowed Sales Order Status
-
-    const allowedStatuses = [
-      "pending",
-      "confirmed",
-      "on_hold",
-      "partially_packed",
-      "packed",
-      "partially_dispatched",
-      "dispatched",
-      "completed",
-      "invoiced",
-      "cancelled",
-    ];
+    const branch_id = req.query.branch_id
+      ? id(req.query.branch_id)
+      : null;
 
 
-    if (status) {
-
-      check(
-        allowedStatuses.includes(status),
-        "Invalid sales order status"
-      );
-
-    }
-
-
-    // Fetch Sales Orders
-
-    const orders = await sequelize.query(
+    const packingLists = await docQuery(
       `
       SELECT
 
-        so.*,
+        pl.id,
+
+        pl.packing_number,
+
+        pl.sales_order_id,
+
+        pl.branch_id,
+
+        pl.client_id,
+
+        pl.total_packages,
+
+        pl.packed_by,
+
+        pl.remarks,
+
+        pl.status,
+
+        pl.approval_state,
+
+        pl.created_at,
+
+        so.so_number,
+
+        so.status AS sales_order_status,
+
+        so.customer_po_number,
+
+        so.total_amount AS sales_order_amount,
+
+        b.name AS branch_name,
+
+        co.company_name,
 
         c.name AS customer_name,
 
@@ -2756,174 +4179,125 @@ exports.getSalesOrders = api(
 
         c.email AS customer_email,
 
-        c.client_code,
-
-        c.gst_number,
-
-        q.quotation_no,
-
-
-        CASE
-
-          WHEN so.status IN (
-            'dispatched',
-            'invoiced'
-          )
-
-          THEN TRUE
-
-          ELSE FALSE
-
-        END AS completed,
-
+        c.gst_number AS customer_gst,
 
         (
+
+          so.status IN (
+
+            'packed',
+
+            'partially_packed',
+
+            'partially_dispatched'
+
+          )
+
+          AND pl.print_snapshot IS NOT NULL
+
+        ) AS can_approve,
+
+        (
+
           SELECT COUNT(*)
 
-          FROM public.v3_sales_order_items i
+          FROM public.v3_packing_list_items pi
 
-          WHERE i.sales_order_id = so.id
+          WHERE pi.packing_list_id = pl.id
 
         ) AS total_products,
 
+        (
+
+          SELECT COALESCE(
+            SUM(pi.quantity),
+            0
+          )
+
+          FROM public.v3_packing_list_items pi
+
+          WHERE pi.packing_list_id = pl.id
+
+        ) AS total_quantity,
 
         (
-          SELECT COUNT(*)
 
-          FROM public.v3_sales_order_items i
+          SELECT COALESCE(
 
-          WHERE i.sales_order_id = so.id
+            jsonb_agg(
 
-          AND i.pending_packing_quantity > 0
+              to_jsonb(pi)
 
-        ) AS pending_packing_items,
+              ORDER BY pi.id
 
+            ),
 
-        (
-          SELECT COUNT(*)
+            '[]'::jsonb
 
-          FROM public.v3_sales_order_items i
+          )
 
-          WHERE i.sales_order_id = so.id
+          FROM public.v3_packing_list_items pi
 
-          AND i.pending_dispatch_quantity > 0
+          WHERE pi.packing_list_id = pl.id
 
-        ) AS pending_dispatch_items,
-
-
-        (
-          SELECT COUNT(*)
-
-          FROM public.v3_packing_lists p
-
-          WHERE p.sales_order_id = so.id
-
-          AND p.status != 'cancelled'
-
-        ) AS total_packing_lists,
-
-
-        (
-          SELECT COUNT(*)
-
-          FROM public.v3_delivery_challans d
-
-          WHERE d.sales_order_id = so.id
-
-        ) AS total_delivery_challans,
-
+        ) AS items,
 
         COUNT(*) OVER() AS total_records
 
+      FROM public.v3_packing_lists pl
 
-      FROM public.v3_sales_orders so
+      JOIN public.v3_sales_orders so
 
+        ON so.id = pl.sales_order_id
+
+        AND so.branch_id = pl.branch_id
+
+      JOIN public.branches b
+
+        ON b.id = pl.branch_id
+
+      JOIN public.companies co
+
+        ON co.id = b.company_id
 
       JOIN public.clients c
 
-        ON c.id = so.client_id
+        ON c.id = pl.client_id
 
-        AND c.branch_id = so.branch_id
+        AND c.branch_id = pl.branch_id
 
+      WHERE pl.approval_state = 'pending_approval'
 
-      JOIN public.quotations q
-
-        ON q.id = so.quotation_id
-
-        AND q.branch_id = so.branch_id
-
-
-      WHERE so.branch_id = :branch_id
-
+      AND pl.status = 'packed'
 
       AND (
 
-        :status IS NULL
+        :branch_id IS NULL
 
-        OR so.status = :status
-
-        OR (
-
-          :status = 'completed'
-
-          AND so.status IN (
-            'dispatched',
-            'invoiced'
-          )
-
-        )
+        OR pl.branch_id = :branch_id
 
       )
 
-
-      AND (
-
-        so.so_number ILIKE :search
-
-        OR c.name ILIKE :search
-
-        OR c.phone ILIKE :search
-
-        OR c.client_code ILIKE :search
-
-        OR q.quotation_no ILIKE :search
-
-        OR so.customer_po_number ILIKE :search
-
-      )
-
-
-      ORDER BY so.id DESC
+      ORDER BY pl.id DESC
 
       LIMIT :limit
 
       OFFSET :offset
       `,
       {
-        replacements: {
 
-          branch_id,
+        branch_id,
 
-          status,
+        limit,
 
-          search: "%" + search + "%",
-
-          limit,
-
-          offset,
-
-        },
-
-        type: sequelize.QueryTypes.SELECT,
+        offset,
 
       }
     );
 
 
-    // Pagination
-
     const total = Number(
-      orders[0]?.total_records || 0
+      packingLists[0]?.total_records || 0
     );
 
 
@@ -2931,7 +4305,8 @@ exports.getSalesOrders = api(
 
       success: true,
 
-      message: "Sales orders fetched successfully",
+      message:
+        "Pending packing lists fetched successfully",
 
       pagination: {
 
@@ -2945,9 +4320,3214 @@ exports.getSalesOrders = api(
 
       },
 
-      orders,
+      packing_lists: packingLists,
 
     });
 
   }
 );
+
+
+// =====================================================
+// COMMON PACKING LIST APPROVAL / REJECTION
+// =====================================================
+
+async function v3Decision(req, res, approve) {
+
+  check(
+
+    req.user.role === "super_admin",
+
+    "Only Super Admin can approve or reject packing lists",
+
+    403
+
+  );
+
+
+  const packing_list_id = id(req.params.id);
+
+  const user_id = req.user.id;
+
+  const reason = req.body?.reason;
+
+
+  if (!approve) {
+
+    check(
+
+      typeof reason === "string" &&
+
+      reason.trim().length > 0 &&
+
+      reason.length <= 500,
+
+      "Rejection reason required"
+
+    );
+
+  }
+
+
+  const result = await sequelize.transaction(
+    async (transaction) => {
+
+      const params = {
+
+        pl: packing_list_id,
+
+        uid: user_id,
+
+        reason: approve
+          ? null
+          : reason.trim(),
+
+      };
+
+
+      // LOCK SALES ORDER
+
+      const [order] = await docQuery(
+        `
+        SELECT so.*
+
+        FROM public.v3_sales_orders so
+
+        JOIN public.v3_packing_lists pl
+
+          ON pl.sales_order_id = so.id
+
+          AND pl.branch_id = so.branch_id
+
+          AND pl.client_id = so.client_id
+
+        WHERE pl.id = :pl
+
+        FOR UPDATE OF so
+        `,
+        params,
+        transaction
+      );
+
+
+      check(
+        order,
+        "Sales order not found",
+        404
+      );
+
+
+      params.so = order.id;
+
+
+      // LOCK PACKING LIST
+
+      const [packing] = await docQuery(
+        `
+        SELECT *
+
+        FROM public.v3_packing_lists
+
+        WHERE id = :pl
+
+        AND sales_order_id = :so
+
+        FOR UPDATE
+        `,
+        params,
+        transaction
+      );
+
+
+      check(
+        packing,
+        "Packing list not found",
+        404
+      );
+
+
+      check(
+
+        packing.print_snapshot &&
+
+        Array.isArray(
+          packing.print_snapshot.items
+        ) &&
+
+        packing.print_snapshot.items.length > 0,
+
+        "Packing list snapshot unavailable",
+
+        409
+
+      );
+
+
+      const alreadyApproved =
+        packing.approval_state === "approved";
+
+
+      if (!alreadyApproved || !approve) {
+
+        check(
+
+          packing.approval_state ===
+            "pending_approval" &&
+
+          packing.status === "packed",
+
+          "Packing list already processed",
+
+          409
+
+        );
+
+
+        check(
+
+          [
+
+            "packed",
+
+            "partially_packed",
+
+            "partially_dispatched",
+
+          ].includes(order.status),
+
+          "Sales order unavailable for approval",
+
+          409
+
+        );
+
+      }
+
+
+      // =================================================
+      // APPROVE PACKING LIST
+      // =================================================
+
+      if (approve) {
+
+        let approvedPacking = packing;
+
+
+        if (!alreadyApproved) {
+
+          const [updated] = await docQuery(
+            `
+            UPDATE public.v3_packing_lists
+
+            SET
+
+              approval_state = 'approved',
+
+              decision_user_id = :uid,
+
+              decision_at = NOW(),
+
+              decision_reason = NULL,
+
+              print_dc_number =
+
+                'V3DC-' ||
+
+                branch_id ||
+
+                '-' ||
+
+                nextval(
+                  'public.v3_print_dc_seq'
+                ),
+
+              print_dc_date = (
+
+                NOW() AT TIME ZONE 'Asia/Kolkata'
+
+              )::date,
+
+              updated_at = NOW()
+
+            WHERE id = :pl
+
+            AND sales_order_id = :so
+
+            AND approval_state = 'pending_approval'
+
+            RETURNING *
+            `,
+            params,
+            transaction
+          );
+
+
+          check(
+            updated,
+            "Packing list approval failed",
+            409
+          );
+
+
+          approvedPacking = updated;
+
+        }
+
+
+        // EXISTING POSTGRESQL TRIGGER CREATES DC
+
+        const [deliveryChallan] = await docQuery(
+          `
+          SELECT
+
+            dc.*,
+
+            (
+
+              SELECT COUNT(*)
+
+              FROM public.v3_delivery_challan_items di
+
+              WHERE di.delivery_challan_id = dc.id
+
+            ) AS item_count
+
+          FROM public.v3_delivery_challans dc
+
+          WHERE dc.packing_list_id = :pl
+
+          AND dc.sales_order_id = :so
+
+          AND dc.status <> 'cancelled'
+          `,
+          params,
+          transaction
+        );
+
+
+        check(
+
+          deliveryChallan &&
+
+          deliveryChallan.challan_number ===
+            approvedPacking.print_dc_number,
+
+          "DC creation failed. Check database trigger",
+
+          409
+
+        );
+
+
+        // GET DC ITEMS
+
+        const dcItems = await docQuery(
+          `
+          SELECT di.*
+
+          FROM public.v3_delivery_challan_items di
+
+          JOIN public.v3_packing_list_items pi
+
+            ON pi.id = di.packing_list_item_id
+
+            AND pi.sales_order_item_id =
+                di.sales_order_item_id
+
+            AND pi.stock_id = di.stock_id
+
+            AND pi.quantity = di.quantity
+
+          WHERE di.delivery_challan_id = :dc_id
+
+          AND pi.packing_list_id = :pl
+
+          ORDER BY di.id ASC
+          `,
+          {
+
+            dc_id: deliveryChallan.id,
+
+            pl: packing_list_id,
+
+          },
+          transaction
+        );
+
+
+        check(
+
+          dcItems.length ===
+            packing.print_snapshot.items.length &&
+
+          Number(deliveryChallan.item_count) ===
+            dcItems.length,
+
+          "DC item quantity mismatch",
+
+          409
+
+        );
+
+
+        return {
+
+          success: true,
+
+          message: alreadyApproved
+
+            ? "Packing list already approved"
+
+            : "Packing list approved and delivery challan created",
+
+          created: !alreadyApproved,
+
+          approval_state: "approved",
+
+          packing_list: {
+
+            id: approvedPacking.id,
+
+            packing_number:
+              approvedPacking.packing_number,
+
+            approved_by:
+              approvedPacking.decision_user_id,
+
+            approved_at:
+              approvedPacking.decision_at,
+
+          },
+
+          sales_order: {
+
+            id: order.id,
+
+            so_number: order.so_number,
+
+          },
+
+          delivery_challan: {
+
+            ...deliveryChallan,
+
+            items: dcItems,
+
+          },
+
+          pdf_url:
+            `${req.baseUrl}/dc/${packing_list_id}/pdf`,
+
+          preview_url:
+            `${req.baseUrl}/dc/${packing_list_id}/html`,
+
+        };
+
+      }
+
+
+      // =================================================
+      // REJECT PACKING LIST
+      // RELEASE PACKED QUANTITY
+      // =================================================
+
+      const released = await docQuery(
+        `
+        WITH amounts AS (
+
+          SELECT
+
+            sales_order_item_id,
+
+            SUM(quantity) AS quantity
+
+          FROM public.v3_packing_list_items
+
+          WHERE packing_list_id = :pl
+
+          GROUP BY sales_order_item_id
+
+        )
+
+        UPDATE public.v3_sales_order_items i
+
+        SET
+
+          packed_quantity =
+            i.packed_quantity - a.quantity,
+
+          updated_at = NOW()
+
+        FROM amounts a
+
+        WHERE i.id = a.sales_order_item_id
+
+        AND i.sales_order_id = :so
+
+        AND (
+
+          i.packed_quantity - a.quantity
+
+        ) >= i.dispatched_quantity
+
+        RETURNING i.id
+        `,
+        params,
+        transaction
+      );
+
+
+      check(
+
+        released.length ===
+          packing.print_snapshot.items.length,
+
+        "Packed quantity release failed",
+
+        409
+
+      );
+
+
+      const [rejected] = await docQuery(
+        `
+        UPDATE public.v3_packing_lists
+
+        SET
+
+          status = 'cancelled',
+
+          approval_state = 'rejected',
+
+          decision_user_id = :uid,
+
+          decision_reason = :reason,
+
+          decision_at = NOW(),
+
+          updated_at = NOW()
+
+        WHERE id = :pl
+
+        AND approval_state = 'pending_approval'
+
+        RETURNING *
+        `,
+        params,
+        transaction
+      );
+
+
+      check(
+        rejected,
+        "Packing list rejection failed",
+        409
+      );
+
+
+      // UPDATE SALES ORDER AFTER REJECTION
+
+      const [updatedOrder] = await docQuery(
+        `
+        UPDATE public.v3_sales_orders
+
+        SET
+
+          status = CASE
+
+            WHEN EXISTS (
+
+              SELECT 1
+
+              FROM public.v3_sales_order_items
+
+              WHERE sales_order_id = :so
+
+              AND dispatched_quantity > 0
+
+            )
+
+            THEN 'partially_dispatched'
+
+            WHEN EXISTS (
+
+              SELECT 1
+
+              FROM public.v3_sales_order_items
+
+              WHERE sales_order_id = :so
+
+              AND packed_quantity > 0
+
+            )
+
+            THEN 'partially_packed'
+
+            ELSE 'confirmed'
+
+          END,
+
+          updated_at = NOW()
+
+        WHERE id = :so
+
+        RETURNING *
+        `,
+        params,
+        transaction
+      );
+
+
+      return {
+
+        success: true,
+
+        message:
+          "Packing list rejected and quantity released",
+
+        approval_state: "rejected",
+
+        packing_list: rejected,
+
+        sales_order: updatedOrder,
+
+      };
+
+    }
+  );
+
+
+  return res.status(200).json(result);
+
+}
+
+
+// =====================================================
+// 12. APPROVE PACKING LIST
+// =====================================================
+
+exports.approvePackingList = api(
+  async (req, res) => {
+
+    return v3Decision(req, res, true);
+
+  }
+);
+
+
+// =====================================================
+// 13. REJECT PACKING LIST
+// =====================================================
+
+exports.rejectPackingList = api(
+  async (req, res) => {
+
+    return v3Decision(req, res, false);
+
+  }
+);
+
+
+// =====================================================
+// 14. GET ALL DELIVERY CHALLANS
+// =====================================================
+
+exports.getDeliveryChallans = api(
+  async (req, res, branch_id) => {
+
+    const isAdmin =
+      req.user.role === "super_admin";
+
+
+    const branch = isAdmin
+
+      ? (
+          req.query.branch_id
+            ? id(req.query.branch_id)
+            : null
+        )
+
+      : id(branch_id);
+
+
+    const page = id(req.query.page || 1);
+
+    const limit = Math.min(
+      id(req.query.limit || 20),
+      100
+    );
+
+    const offset = (page - 1) * limit;
+
+
+    const status = req.query.status || null;
+
+
+    if (status) {
+
+      check(
+
+        [
+
+          "ready_to_dispatch",
+
+          "dispatched",
+
+          "delivered",
+
+          "cancelled",
+
+        ].includes(status),
+
+        "Invalid delivery challan status"
+
+      );
+
+    }
+
+
+    const deliveryChallans = await docQuery(
+      `
+      SELECT
+
+        dc.*,
+
+        so.so_number,
+
+        pl.packing_number,
+
+        pl.approval_state,
+
+        c.name AS customer_name,
+
+        c.client_code,
+
+        c.phone AS customer_phone,
+
+        b.name AS branch_name,
+
+        co.company_name,
+
+        (
+
+          SELECT COALESCE(
+
+            jsonb_agg(
+              to_jsonb(di)
+              ORDER BY di.id
+            ),
+
+            '[]'::jsonb
+
+          )
+
+          FROM public.v3_delivery_challan_items di
+
+          WHERE di.delivery_challan_id = dc.id
+
+        ) AS items,
+
+        COUNT(*) OVER() AS total_records
+
+      FROM public.v3_delivery_challans dc
+
+      JOIN public.v3_sales_orders so
+
+        ON so.id = dc.sales_order_id
+
+        AND so.branch_id = dc.branch_id
+
+      JOIN public.v3_packing_lists pl
+
+        ON pl.id = dc.packing_list_id
+
+        AND pl.branch_id = dc.branch_id
+
+      JOIN public.clients c
+
+        ON c.id = dc.client_id
+
+        AND c.branch_id = dc.branch_id
+
+      JOIN public.branches b
+
+        ON b.id = dc.branch_id
+
+      JOIN public.companies co
+
+        ON co.id = b.company_id
+
+      WHERE (
+
+        :branch IS NULL
+
+        OR dc.branch_id = :branch
+
+      )
+
+      AND (
+
+        :status IS NULL
+
+        OR dc.status = :status
+
+      )
+
+      ORDER BY dc.id DESC
+
+      LIMIT :limit
+
+      OFFSET :offset
+      `,
+      {
+
+        branch,
+
+        status,
+
+        limit,
+
+        offset,
+
+      }
+    );
+
+
+    const total = Number(
+      deliveryChallans[0]?.total_records || 0
+    );
+
+
+    return res.status(200).json({
+
+      success: true,
+
+      pagination: {
+
+        total,
+
+        page,
+
+        limit,
+
+        totalPages: Math.ceil(total / limit),
+
+      },
+
+      delivery_challans: deliveryChallans.map(
+        (dc) => ({
+
+          ...dc,
+
+          pdf_url:
+            `${req.baseUrl}/dc/${dc.packing_list_id}/pdf`,
+
+        })
+      ),
+
+    });
+
+  }
+);
+
+
+// =====================================================
+// HTML ESCAPE
+// =====================================================
+
+function htmlSafe(value) {
+
+  return String(value ?? "").replace(
+
+    /[&<>"']/g,
+
+    (character) => ({
+
+      "&": "&amp;",
+
+      "<": "&lt;",
+
+      ">": "&gt;",
+
+      '"': "&quot;",
+
+      "'": "&#39;",
+
+    })[character]
+
+  );
+
+}
+
+
+// =====================================================
+// DATE FORMAT
+// =====================================================
+
+function dateIN(value) {
+
+  if (!value) return "";
+
+  return new Date(value)
+
+    .toLocaleDateString("en-GB", {
+
+      timeZone: "Asia/Kolkata",
+
+      day: "2-digit",
+
+      month: "short",
+
+      year: "2-digit",
+
+    })
+
+    .replaceAll(" ", "-");
+
+}
+
+
+// =====================================================
+// AMOUNT IN WORDS
+// =====================================================
+
+function inWords(number) {
+
+  const ones = [
+
+    "Zero",
+    "One",
+    "Two",
+    "Three",
+    "Four",
+    "Five",
+    "Six",
+    "Seven",
+    "Eight",
+    "Nine",
+    "Ten",
+    "Eleven",
+    "Twelve",
+    "Thirteen",
+    "Fourteen",
+    "Fifteen",
+    "Sixteen",
+    "Seventeen",
+    "Eighteen",
+    "Nineteen",
+
+  ];
+
+  const tens = [
+
+    "",
+    "",
+    "Twenty",
+    "Thirty",
+    "Forty",
+    "Fifty",
+    "Sixty",
+    "Seventy",
+    "Eighty",
+    "Ninety",
+
+  ];
+
+
+  if (number < 20) {
+
+    return ones[number];
+
+  }
+
+
+  if (number < 100) {
+
+    return (
+
+      tens[Math.floor(number / 10)] +
+
+      (
+        number % 10
+          ? " " + ones[number % 10]
+          : ""
+      )
+
+    );
+
+  }
+
+
+  const units = [
+
+    [10000000, "Crore"],
+
+    [100000, "Lakh"],
+
+    [1000, "Thousand"],
+
+    [100, "Hundred"],
+
+  ];
+
+
+  for (const [value, label] of units) {
+
+    if (number >= value) {
+
+      return (
+
+        inWords(Math.floor(number / value)) +
+
+        " " +
+
+        label +
+
+        (
+          number % value
+
+            ? " " + inWords(number % value)
+
+            : ""
+
+        )
+
+      );
+
+    }
+
+  }
+
+}
+
+
+// =====================================================
+// SAFE COMPANY LOGO FETCH
+// =====================================================
+
+async function v3Logo(url) {
+
+  if (!url) return "";
+
+  try {
+
+    const u = new URL(url);
+
+
+    if (
+
+      u.origin !== "https://res.cloudinary.com" ||
+
+      u.username ||
+
+      u.password ||
+
+      !u.pathname.includes("/image/upload/")
+
+    ) {
+
+      return "";
+
+    }
+
+
+    u.pathname = u.pathname.replace(
+
+      "/image/upload/",
+
+      "/image/upload/w_300,h_240,c_limit,f_png/"
+
+    );
+
+
+    const response = await fetch(u, {
+
+      redirect: "error",
+
+      signal: AbortSignal.timeout(4500),
+
+    });
+
+
+    if (
+
+      !response.ok ||
+
+      !response.headers
+        .get("content-type")
+        ?.startsWith("image/png")
+
+    ) {
+
+      return "";
+
+    }
+
+
+    let bytes = 0;
+
+    const parts = [];
+
+
+    for await (const part of response.body) {
+
+      bytes += part.length;
+
+      if (bytes > 2000000) return "";
+
+      parts.push(part);
+
+    }
+
+
+    return (
+
+      "data:image/png;base64," +
+
+      Buffer.concat(parts).toString("base64")
+
+    );
+
+  } catch {
+
+    return "";
+
+  }
+
+}
+
+
+// =====================================================
+// SO / PL / DC DOCUMENT HTML TEMPLATE
+// =====================================================
+
+function printV3(data, kind, logo = "") {
+
+  const e = htmlSafe;
+
+  const isPL = kind === "pl";
+
+  const isSO = kind === "so";
+
+  const title = isPL
+
+    ? "Packing List"
+
+    : isSO
+
+    ? "Sales Order"
+
+    : "Delivery Challan";
+
+
+  const money = (paise) => {
+
+    return (paise / 100).toLocaleString(
+
+      "en-IN",
+
+      {
+
+        minimumFractionDigits: 2,
+
+        maximumFractionDigits: 2,
+
+      }
+
+    );
+
+  };
+
+
+  let subtotal = 0;
+
+  let totalTax = 0;
+
+  let balanceValue = 0;
+
+  const taxGroups = new Map();
+
+  const units = new Map();
+
+
+  const rows = data.items.map((item, index) => {
+
+    const quantity = Number(item.quantity);
+
+    const rate = Math.round(
+      Number(item.unit_price) * 100
+    );
+
+    const gst = Math.round(
+      Number(item.gst_percent) * 100
+    );
+
+    const balance = Number(item.balance || 0);
+
+    const base = Math.round(quantity * rate);
+
+    const remainingValue = Math.round(balance * rate);
+
+
+    check(
+
+      quantity > 0 &&
+
+      gst >= 0 &&
+
+      gst <= 10000 &&
+
+      [rate, base, remainingValue, base * gst]
+        .every(
+          (value) =>
+            Number.isSafeInteger(value) &&
+            value >= 0
+        ),
+
+      "Invalid document amount",
+
+      409
+
+    );
+
+
+    const tax = Math.round(
+      (base * gst) / 10000
+    );
+
+
+    subtotal += base;
+
+    totalTax += tax;
+
+    balanceValue += remainingValue;
+
+
+    const taxKey =
+      `${data.tax_label || "GST"} ${gst / 100}%`;
+
+
+    taxGroups.set(
+
+      taxKey,
+
+      (taxGroups.get(taxKey) || 0) + tax
+
+    );
+
+
+    const unit = item.unit || "";
+
+
+    units.set(
+
+      unit,
+
+      (units.get(unit) || 0) + quantity
+
+    );
+
+
+    const cells = [
+
+      index + 1,
+
+      item.brand,
+
+      item.family ||
+      item.sub_category ||
+      item.category,
+
+      item.hsn,
+
+      item.item_code || item.sku,
+
+      item.item_description ||
+      item.product_name,
+
+      ...(isPL
+
+        ? [
+
+            item.ordered_quantity,
+
+            unit,
+
+            quantity,
+
+            unit,
+
+            balance,
+
+            unit,
+
+            money(remainingValue),
+
+          ]
+
+        : [
+
+            quantity,
+
+            unit,
+
+            money(rate),
+
+            "0%",
+
+            money(base),
+
+          ]
+
+      ),
+
+    ];
+
+
+    return `
+
+      <tr>
+
+        ${cells.map(
+          (value) => `<td>${e(value)}</td>`
+        ).join("")}
+
+      </tr>
+
+    `;
+
+  });
+
+
+  const grandTotal =
+    Math.round((subtotal + totalTax) / 100) * 100;
+
+
+  const roundOff =
+    grandTotal - subtotal - totalTax;
+
+
+  const totalQuantity = [...units.entries()]
+
+    .map(([unit, quantity]) =>
+      `${quantity} ${e(unit)}`
+    )
+
+    .join(" / ");
+
+
+  const headers = [
+
+    "S.No",
+
+    "Brand",
+
+    "Family",
+
+    "HSN No",
+
+    "Code",
+
+    "Material Description",
+
+    ...(isPL
+
+      ? [
+
+          "SO Qty",
+
+          "UOM",
+
+          "DC Qty",
+
+          "UOM",
+
+          "Balance Qty",
+
+          "UOM",
+
+          "Value of Balance Qty",
+
+        ]
+
+      : [
+
+          "Qty",
+
+          "UOM",
+
+          "Rate",
+
+          "Disc.",
+
+          "Base Value",
+
+        ]
+
+    ),
+
+  ];
+
+
+  const taxRows = [...taxGroups.entries()]
+
+    .map(([label, amount]) => `
+
+      <tr>
+
+        <th>${e(label)}</th>
+
+        <td>${money(amount)}</td>
+
+      </tr>
+
+    `)
+
+    .join("");
+
+
+  const emptyRows = (
+
+    "<tr>" +
+
+    "<td>&nbsp;</td>".repeat(headers.length) +
+
+    "</tr>"
+
+  ).repeat(Math.max(0, 6 - rows.length));
+
+
+  return `
+
+  <!DOCTYPE html>
+
+  <html>
+
+  <head>
+
+    <meta charset="UTF-8">
+
+    <style>
+
+      @page {
+        size: A4 ${isPL ? "landscape" : "portrait"};
+        margin: 8mm;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        font-family: Arial, sans-serif;
+        font-size: ${isPL ? "10px" : "11px"};
+        color: #111;
+      }
+
+      table {
+        border-collapse: collapse;
+        width: 100%;
+        margin-top: -1px;
+      }
+
+      td, th {
+        border: 1px solid #111;
+        padding: 4px;
+        vertical-align: top;
+        overflow-wrap: anywhere;
+        white-space: pre-line;
+      }
+
+      th {
+        text-align: left;
+      }
+
+      .header {
+        position: relative;
+        text-align: center;
+        padding: 12px;
+        border: 1px solid #111;
+        min-height: 105px;
+      }
+
+      .header img {
+        position: absolute;
+        left: 8px;
+        top: 8px;
+        width: 95px;
+        height: 85px;
+        object-fit: contain;
+      }
+
+      .header h2 {
+        margin: 0 0 16px;
+        font-size: 15px;
+      }
+
+      .products {
+        table-layout: fixed;
+      }
+
+      .products td,
+      .products th {
+        text-align: center;
+        padding: 4px 2px;
+      }
+
+      .products td:nth-child(6) {
+        text-align: left;
+      }
+
+      .products td:last-child {
+        text-align: right;
+      }
+
+      .products td {
+        min-height: 22px;
+      }
+
+      .total {
+        text-align: right;
+      }
+
+      .signature {
+        height: 90px;
+        text-align: right;
+        font-weight: bold;
+        padding: 10px;
+      }
+
+      .center {
+        text-align: center;
+      }
+
+      tr, .header, .footer {
+        break-inside: avoid;
+      }
+
+      thead {
+        display: table-header-group;
+      }
+
+    </style>
+
+  </head>
+
+  <body>
+
+    <div class="header">
+
+      ${logo ? `<img src="${e(logo)}">` : ""}
+
+      <h2>${title}</h2>
+
+      <strong>${e(data.company)}</strong>
+
+      <br>
+
+      Registered Office:
+      ${e(data.office)}
+
+      <br><br>
+
+      ${e(
+        isSO
+          ? data.so_number
+          : data.packing_number
+      )}
+
+      ${
+        isPL
+          ? " | " + e(
+              data.approval_state
+                ?.replaceAll("_", " ")
+                .toUpperCase()
+            )
+          : ""
+      }
+
+    </div>
+
+
+    <table>
+
+      <tr>
+
+        <th width="17%">Billing From</th>
+
+        <td width="43%">
+
+          <b>${e(data.company)}</b>
+
+          <br>
+
+          ${e(data.from)}
+
+        </td>
+
+        <th width="17%">CIN No.</th>
+
+        <td width="23%">${e(data.cin)}</td>
+
+      </tr>
+
+      <tr>
+
+        <th>Email</th>
+
+        <td>${e(data.email)}</td>
+
+        <th>GSTIN</th>
+
+        <td>${e(data.gstin)}</td>
+
+      </tr>
+
+      <tr>
+
+        <th>Customer Code</th>
+
+        <td>${e(data.client_code)}</td>
+
+        <th>Challan No.</th>
+
+        <td>${e(data.dc_number)}</td>
+
+      </tr>
+
+      <tr>
+
+        <th>Customer Name</th>
+
+        <td>${e(data.customer)}</td>
+
+        <th>Challan Date</th>
+
+        <td>${e(dateIN(data.dc_date))}</td>
+
+      </tr>
+
+      <tr>
+
+        <th rowspan="3">Billing To</th>
+
+        <td rowspan="3">
+
+          ${e(data.customer)}
+
+          <br>
+
+          ${e(data.billing)}
+
+        </td>
+
+        <th>SO No.</th>
+
+        <td>${e(data.so_number)}</td>
+
+      </tr>
+
+      <tr>
+
+        <th>SO Date</th>
+
+        <td>${e(dateIN(data.so_date))}</td>
+
+      </tr>
+
+      <tr>
+
+        <th>Reference No.</th>
+
+        <td>${e(data.reference)}</td>
+
+      </tr>
+
+      <tr>
+
+        <th>Place of Supply</th>
+
+        <td>${e(data.place)}</td>
+
+        <th>Bill To State Code</th>
+
+        <td>${e(data.bill_state)}</td>
+
+      </tr>
+
+      <tr>
+
+        <th rowspan="3">
+
+          Delivery / Shipping To
+
+        </th>
+
+        <td rowspan="3">
+
+          ${e(data.customer)}
+
+          <br>
+
+          ${e(data.shipping)}
+
+        </td>
+
+        <th>Ship To State Code</th>
+
+        <td>${e(data.ship_state)}</td>
+
+      </tr>
+
+      <tr>
+
+        <th>Payment Term</th>
+
+        <td>${e(data.payment)}</td>
+
+      </tr>
+
+      <tr>
+
+        <th>Reverse Charge</th>
+
+        <td>${e(data.reverse)}</td>
+
+      </tr>
+
+      <tr>
+
+        <th>Customer GSTIN</th>
+
+        <td>${e(data.customer_gst)}</td>
+
+        <th>Other Term</th>
+
+        <td>${e(data.other)}</td>
+
+      </tr>
+
+    </table>
+
+
+    <table class="products">
+
+      <thead>
+
+        <tr>
+
+          ${headers.map(
+            (heading) => `<th>${heading}</th>`
+          ).join("")}
+
+        </tr>
+
+      </thead>
+
+      <tbody>
+
+        ${rows.join("")}
+
+        ${emptyRows}
+
+        <tr>
+
+          <th colspan="6">Total</th>
+
+          <th colspan="${headers.length - 7}">
+
+            ${totalQuantity}
+
+          </th>
+
+          <th>
+
+            ${money(
+              isPL ? balanceValue : subtotal
+            )}
+
+          </th>
+
+        </tr>
+
+      </tbody>
+
+    </table>
+
+
+    <div class="footer">
+
+      <table>
+
+        <tr>
+
+          <td width="70%">
+
+            <b>Remarks</b>
+
+            ${e(data.remarks)}
+
+          </td>
+
+          <th width="18%">Total Taxable Value</th>
+
+          <td width="12%">${money(subtotal)}</td>
+
+        </tr>
+
+        ${isPL ? "" : `
+
+        <tr>
+
+          <td>
+
+            <b>Total Value in words</b>
+
+            Rupees
+
+            ${inWords(grandTotal / 100)}
+
+            Only
+
+            <br><br>
+
+            <div class="center">
+
+              <b>Declaration</b>
+
+            </div>
+
+            ${(data.declarations || []).map(
+
+              (text, index) => `
+
+                <p>
+
+                  ${index + 1}.
+
+                  ${e(text)}
+
+                </p>
+
+              `
+
+            ).join("")}
+
+          </td>
+
+          <td colspan="2" style="padding:0">
+
+            <table>
+
+              ${taxRows}
+
+              <tr>
+
+                <th>Round Off</th>
+
+                <td>${money(roundOff)}</td>
+
+              </tr>
+
+              <tr>
+
+                <th>Total Invoice Value</th>
+
+                <th>${money(grandTotal)}</th>
+
+              </tr>
+
+            </table>
+
+          </td>
+
+        </tr>
+
+        `}
+
+        <tr>
+
+          <td colspan="3" class="signature">
+
+            For ${e(data.company)}
+
+            <br><br><br><br>
+
+            Authorised Signatory
+
+          </td>
+
+        </tr>
+
+      </table>
+
+    </div>
+
+  </body>
+
+  </html>
+
+  `;
+
+}
+
+
+// =====================================================
+// PUPPETEER PDF GENERATION
+// =====================================================
+
+async function v3Pdf(html) {
+
+  const puppeteer = require("puppeteer");
+
+  const browser = await puppeteer.launch({
+
+    headless: true,
+
+    timeout: 30000,
+
+  });
+
+
+  try {
+
+    const page = await browser.newPage();
+
+    await page.setJavaScriptEnabled(false);
+
+    await page.setContent(html, {
+
+      waitUntil: "load",
+
+    });
+
+
+    const file = await page.pdf({
+
+      printBackground: true,
+
+      preferCSSPageSize: true,
+
+    });
+
+
+    return Buffer.from(file);
+
+  } finally {
+
+    await browser.close();
+
+  }
+
+}
+
+
+// =====================================================
+// 15. GET SO / PL / DC DOCUMENT
+// PDF / HTML / JSON
+// =====================================================
+
+// =====================================================
+// GET SALES DOCUMENT
+// SALES ORDER / PACKING LIST / DELIVERY CHALLAN
+// PDF / HTML / JSON
+// =====================================================
+
+exports.getSalesDocument = api(
+  async (req, res, branch_id) => {
+
+    const { kind, format } = req.params;
+
+
+    // =================================================
+    // VALIDATE DOCUMENT TYPE
+    // =================================================
+
+    check(
+
+      ["pl", "dc", "so"].includes(kind) &&
+
+      ["pdf", "html", "json"].includes(format),
+
+      "Invalid document",
+
+      404
+
+    );
+
+
+    // =================================================
+    // BRANCH ACCESS
+    // =================================================
+
+    const isAdmin =
+      req.user.role === "super_admin";
+
+
+    const where = isAdmin
+
+      ? ""
+
+      : " AND branch_id = :branch";
+
+
+    const params = {
+
+      key: id(req.params.id),
+
+      branch: isAdmin
+        ? null
+        : id(branch_id),
+
+    };
+
+
+    let data;
+
+
+    // =================================================
+    // 1. SALES ORDER DOCUMENT
+    // =================================================
+
+    if (kind === "so") {
+
+      const [order] = await docQuery(
+        `
+        SELECT *
+
+        FROM public.v3_sales_orders
+
+        WHERE id = :key
+
+        ${where}
+        `,
+        params
+      );
+
+
+      check(
+
+        order,
+
+        "Sales order not found",
+
+        404
+
+      );
+
+
+      const items = await docQuery(
+        `
+        SELECT *
+
+        FROM public.v3_sales_order_items
+
+        WHERE sales_order_id = :key
+
+        ORDER BY id ASC
+        `,
+        params
+      );
+
+
+      data = await v3Snapshot(
+
+        order,
+
+        items
+
+      );
+
+
+      data.declarations =
+        data.declarations.slice(0, 4);
+
+    } else {
+
+
+      // =================================================
+      // 2. FETCH PACKING LIST
+      // =================================================
+
+      const [packing] = await docQuery(
+        `
+        SELECT *
+
+        FROM public.v3_packing_lists
+
+        WHERE id = :key
+
+        ${where}
+        `,
+        params
+      );
+
+
+      check(
+
+        packing,
+
+        "Packing list not found",
+
+        404
+
+      );
+
+
+      check(
+
+        packing.print_snapshot,
+
+        "Packing list snapshot unavailable",
+
+        409
+
+      );
+
+
+      const snapshot = packing.print_snapshot;
+
+
+      // =================================================
+      // 3. DELIVERY CHALLAN
+      // NEW MERXENTA DC TEMPLATE
+      // =================================================
+
+      if (kind === "dc") {
+
+
+        // CHECK APPROVAL
+
+        check(
+
+          packing.status !== "cancelled" &&
+
+          packing.approval_state === "approved" &&
+
+          packing.print_dc_number,
+
+          "Super Admin approval required",
+
+          409
+
+        );
+
+
+        // FETCH DELIVERY CHALLAN
+
+        const [deliveryChallan] = await docQuery(
+          `
+          SELECT *
+
+          FROM public.v3_delivery_challans
+
+          WHERE packing_list_id = :packing_list_id
+
+          AND branch_id = :branch_id
+
+          AND sales_order_id = :sales_order_id
+
+          AND challan_number = :challan_number
+
+          AND status <> 'cancelled'
+
+          LIMIT 1
+          `,
+          {
+
+            packing_list_id: packing.id,
+
+            branch_id: packing.branch_id,
+
+            sales_order_id: packing.sales_order_id,
+
+            challan_number: packing.print_dc_number,
+
+          }
+        );
+
+
+        check(
+
+          deliveryChallan,
+
+          "Active delivery challan not found",
+
+          409
+
+        );
+
+
+        // VALIDATE ITEMS
+
+        check(
+
+          Array.isArray(snapshot.items) &&
+
+          snapshot.items.length > 0,
+
+          "Delivery challan items unavailable",
+
+          409
+
+        );
+
+
+        // =============================================
+        // DC JSON RESPONSE
+        // =============================================
+
+        if (format === "json") {
+
+          return res.status(200).json({
+
+            success: true,
+
+            ...snapshot,
+
+            packing_number:
+              packing.packing_number,
+
+            approval_state:
+              packing.approval_state,
+
+            dc_number:
+              deliveryChallan.challan_number,
+
+            dc_date:
+              deliveryChallan.challan_date,
+
+            delivery_challan:
+              deliveryChallan,
+
+          });
+
+        }
+
+
+        // =============================================
+        // CALL MERXENTA DC PDF UTILITY
+        // =============================================
+
+        const pdfBuffer = await generateDCPDF({
+
+          // COMPANY DETAILS
+
+          branch: {
+
+            company_name: snapshot.company,
+
+            address: snapshot.from,
+
+            registered_office: snapshot.office,
+
+            gst_number: snapshot.gstin,
+
+            email: snapshot.email,
+
+            cin: snapshot.cin,
+
+          },
+
+
+          // DELIVERY CHALLAN DETAILS
+
+          challan: deliveryChallan,
+
+
+          // CUSTOMER DETAILS
+
+          client: {
+
+            name: snapshot.customer,
+
+            client_code: snapshot.client_code,
+
+            gst_number: snapshot.customer_gst,
+
+            address: snapshot.billing,
+
+            shipping_address: snapshot.shipping,
+
+          },
+
+
+          // SALES ORDER DETAILS
+
+          salesOrder: {
+
+            so_number: snapshot.so_number,
+
+            so_date: snapshot.so_date,
+
+            customer_po_number: snapshot.reference,
+
+            payment_terms: snapshot.payment,
+
+            place_of_supply: snapshot.place,
+
+          },
+
+
+          // PRODUCT DETAILS
+
+          items: snapshot.items,
+
+
+          // OTHER DETAILS
+
+          details: {
+
+            billingAddress: snapshot.billing,
+
+            shippingAddress: snapshot.shipping,
+
+            billToStateCode: snapshot.bill_state,
+
+            shipToStateCode: snapshot.ship_state,
+
+            reverseCharge: snapshot.reverse,
+
+            otherTerm: snapshot.other,
+
+            remarks: snapshot.remarks,
+
+            taxLabel: snapshot.tax_label || "GST",
+
+            declarations: snapshot.declarations,
+
+          },
+
+        });
+
+
+        // =============================================
+        // DC HTML PREVIEW
+        // =============================================
+
+        if (format === "html") {
+
+          const base64 =
+            pdfBuffer.toString("base64");
+
+
+          return res.type("html").send(`
+
+            <!DOCTYPE html>
+
+            <html>
+
+            <head>
+
+              <title>Delivery Challan</title>
+
+              <style>
+
+                body {
+
+                  margin: 0;
+
+                  padding: 0;
+
+                  background: #f5f5f5;
+
+                }
+
+                iframe {
+
+                  width: 100%;
+
+                  height: 100vh;
+
+                  border: none;
+
+                  display: block;
+
+                }
+
+              </style>
+
+            </head>
+
+            <body>
+
+              <iframe
+                src="data:application/pdf;base64,${base64}">
+              </iframe>
+
+            </body>
+
+            </html>
+
+          `);
+
+        }
+
+
+        // =============================================
+        // DC PDF RESPONSE
+        // =============================================
+
+        res.setHeader(
+
+          "Content-Type",
+
+          "application/pdf"
+
+        );
+
+
+        res.setHeader(
+
+          "Content-Disposition",
+
+          `inline; filename="DC-${deliveryChallan.id}.pdf"`
+
+        );
+
+
+        return res.send(pdfBuffer);
+
+      }
+
+
+      // =================================================
+      // 4. PACKING LIST DOCUMENT
+      // EXISTING TEMPLATE
+      // =================================================
+
+      data = {
+
+        ...snapshot,
+
+        packing_number:
+          packing.packing_number,
+
+        approval_state:
+          packing.approval_state,
+
+        dc_number:
+          packing.print_dc_number,
+
+        dc_date:
+          packing.print_dc_date,
+
+      };
+
+    }
+
+
+    // =================================================
+    // 5. SALES ORDER AND PACKING LIST JSON
+    // =================================================
+
+    if (format === "json") {
+
+      return res.status(200).json(data);
+
+    }
+
+
+    // =================================================
+    // 6. EXISTING SO AND PL TEMPLATE
+    // =================================================
+
+    const logo = await v3Logo(data.logo);
+
+
+    const html = printV3(
+
+      data,
+
+      kind,
+
+      logo
+
+    );
+
+
+    // =================================================
+    // 7. SO AND PL HTML PREVIEW
+    // =================================================
+
+    if (format === "html") {
+
+      return res.type("html").send(html);
+
+    }
+
+
+    // =================================================
+    // 8. SO AND PL PDF RESPONSE
+    // =================================================
+
+    const pdf = await v3Pdf(html);
+
+
+    res.set(
+
+      "Content-Disposition",
+
+      `inline; filename="${kind}-${params.key}.pdf"`
+
+    );
+
+
+    return res.type(
+
+      "application/pdf"
+
+    ).send(pdf);
+
+  }
+);
+
+
+// =====================================================
+// 16. CONVERT QUOTATION TO INVOICE
+// EXISTING INVOICE FLOW
+// =====================================================
+
+exports.convertInvoice = api(
+  async (req, res, branch_id) => {
+
+    branch_id = id(branch_id);
+
+
+    const invoice = await sequelize.transaction(
+      async (transaction) => {
+
+        const qt = await getDoc(
+          Quotation,
+          req,
+          transaction
+        );
+
+
+        const existing = await Invoice.findOne({
+
+          where: {
+
+            quotation_id: qt.id,
+
+          },
+
+          transaction,
+
+        });
+
+
+        if (existing) {
+
+          check(
+
+            Number(existing.branch_id) === branch_id &&
+
+            existing.v3_data,
+
+            "Invoice conflict",
+
+            409
+
+          );
+
+
+          return existing;
+
+        }
+
+
+        check(
+
+          qt.status === "approved",
+
+          "Approve quotation first",
+
+          409
+
+        );
+
+
+        const {
+
+          items,
+
+          total,
+
+          gst_amount,
+
+        } = qt.v3_data;
+
+
+        const client_id = qt.client_id;
+
+
+        check(
+
+          await Client.count({
+
+            where: {
+
+              id: client_id,
+
+              branch_id,
+
+              client_type: "CUSTOMER",
+
+            },
+
+            transaction,
+
+          }),
+
+          "Customer unavailable",
+
+          409
+
+        );
+
+
+        const stocks = await Stock.findAll({
+
+          where: {
+
+            branch_id,
+
+            status: "GOOD",
+
+            id: items.map(
+              (item) => item.stock_id
+            ),
+
+          },
+
+          order: [["id", "ASC"]],
+
+          transaction,
+
+          lock: true,
+
+        });
+
+
+        const byId = new Map(
+
+          stocks.map((stock) => [
+
+            Number(stock.id),
+
+            stock,
+
+          ])
+
+        );
+
+
+        const inv = await Invoice.create(
+
+          {
+
+            branch_id,
+
+            client_id,
+
+            quotation_id: qt.id,
+
+            quotation_no: qt.quotation_no,
+
+            invoice_no:
+              `INV-${qt.quotation_no}`,
+
+            total_amount: total,
+
+            gst_amount,
+
+            status: "final",
+
+            v3_data: {
+
+              ...qt.v3_data,
+
+              invoiced_by: req.user.id,
+
+            },
+
+          },
+
+          { transaction }
+
+        );
+
+
+        for (const item of items) {
+
+          const stock = byId.get(
+            Number(item.stock_id)
+          );
+
+
+          check(
+
+            stock &&
+
+            Number(stock.quantity) >=
+              Number(item.quantity),
+
+            "Stock unavailable for " +
+              item.product_name,
+
+            409
+
+          );
+
+
+          const quantity =
+            Number(stock.quantity) -
+            Number(item.quantity);
+
+
+          await stock.update(
+
+            {
+
+              quantity,
+
+              value: stock.rate == null
+
+                ? null
+
+                : quantity * Number(stock.rate),
+
+            },
+
+            { transaction }
+
+          );
+
+
+          await StockMovement.create(
+
+            {
+
+              branch_id,
+
+              stock_id: stock.id,
+
+              client_id,
+
+              invoice_id: inv.id,
+
+              type: "SALE",
+
+              quantity: item.quantity,
+
+              created_by: req.user.id,
+
+              reference_type: "INVOICE",
+
+              reference_no: inv.invoice_no,
+
+            },
+
+            { transaction }
+
+          );
+
+        }
+
+
+        await InvoiceItem.bulkCreate(
+
+          items.map((item) => ({
+
+            ...item,
+
+            invoice_id: inv.id,
+
+          })),
+
+          { transaction }
+
+        );
+
+
+        await ClientLedger.create(
+
+          {
+
+            branch_id,
+
+            client_id,
+
+            type: "SALE",
+
+            amount: total,
+
+            invoice_no: inv.invoice_no,
+
+          },
+
+          { transaction }
+
+        );
+
+
+        await qt.update(
+
+          {
+
+            status: "invoiced",
+
+          },
+
+          { transaction }
+
+        );
+
+
+        return inv;
+
+      }
+    );
+
+
+    return res.status(200).json({
+
+      success: true,
+
+      invoice,
+
+    });
+
+  }
+);
+
+
+// =====================================================
+// QUOTATION AND INVOICE PDF
+// =====================================================
+
+function printDoc(doc, invoice) {
+
+  const pdf = new PDF({
+
+    size: "A4",
+
+    margin: 38,
+
+  });
+
+
+  const data = doc.v3_data;
+
+  const number = invoice
+
+    ? doc.invoice_no
+
+    : doc.quotation_no;
+
+
+  const parts = [];
+
+
+  const ready = new Promise(
+    (resolve, reject) => {
+
+      pdf.on(
+        "data",
+        (chunk) => parts.push(chunk)
+      );
+
+      pdf.on("end", () => {
+
+        resolve(Buffer.concat(parts));
+
+      });
+
+      pdf.on("error", reject);
+
+    }
+  );
+
+
+  const heading = () => {
+
+    pdf
+
+      .fillColor("#14365a")
+
+      .font("Helvetica-Bold")
+
+      .fontSize(16)
+
+      .text(
+
+        (
+          invoice
+            ? "INVOICE  "
+            : "QUOTATION  "
+        ) + number
+
+      );
+
+
+    pdf
+
+      .font("Helvetica")
+
+      .fontSize(10)
+
+      .text(
+
+        [
+
+          data.branch.name,
+
+          data.branch.address,
+
+          data.branch.gst_number,
+
+          data.branch.contact_number,
+
+        ].filter(Boolean).join(" | ")
+
+      );
+
+
+    pdf.text(
+
+      "Date " +
+
+      dateIN(
+        doc.created_at || doc.createdAt
+      ) +
+
+      (
+
+        invoice
+
+          ? "    QT " + doc.quotation_no
+
+          : doc.valid_till
+
+          ? "    Valid till " +
+            dateIN(doc.valid_till)
+
+          : ""
+
+      )
+
+    );
+
+
+    pdf
+
+      .moveDown()
+
+      .text(
+
+        "Bill to: " +
+
+        [
+
+          data.client.name,
+
+          data.client.address,
+
+          data.client.gst_number,
+
+        ].filter(Boolean).join(" | ")
+
+      )
+
+      .moveDown();
+
+  };
+
+
+  heading();
+
+
+  const properties = fields.filter(
+
+    (key) =>
+
+      ![
+
+        "item",
+
+        "hsn",
+
+        "unit",
+
+        "gst_percent",
+
+      ].includes(key)
+
+  );
+
+
+  data.items.forEach((item, index) => {
+
+    if (pdf.y > 670) {
+
+      pdf.addPage();
+
+      heading();
+
+    }
+
+
+    pdf
+
+      .font("Helvetica-Bold")
+
+      .fontSize(11)
+
+      .fillColor("#14365a")
+
+      .text(
+
+        `${index + 1}. ${item.product_name}` +
+
+        `    HSN ${item.hsn || "-"}`
+
+      );
+
+
+    const description = properties
+
+      .filter(
+
+        (key) =>
+
+          item[key] != null &&
+
+          item[key] !== ""
+
+      )
+
+      .map((key) =>
+
+        key.replace(/_/g, " ") +
+
+        ": " +
+
+        (
+
+          typeof item[key] === "object"
+
+            ? JSON.stringify(item[key])
+
+            : item[key]
+
+        )
+
+      )
+
+      .join("  |  ");
+
+
+    pdf
+
+      .font("Helvetica")
+
+      .fontSize(9)
+
+      .fillColor("#475569")
+
+      .text(description);
+
+
+    pdf
+
+      .fontSize(10)
+
+      .fillColor("#111827")
+
+      .text(
+
+        `${item.quantity} ${item.unit || ""}` +
+
+        ` x ${Number(item.unit_price).toFixed(2)}` +
+
+        `    Base ${Number(item.subtotal).toFixed(2)}` +
+
+        `    GST ${item.gst_percent}%` +
+
+        `    ${Number(item.gst_amount).toFixed(2)}` +
+
+        `    INR ${Number(item.amount).toFixed(2)}`
+
+      )
+
+      .moveDown();
+
+  });
+
+
+  if (pdf.y > 720) {
+
+    pdf.addPage();
+
+  }
+
+
+  pdf
+
+    .font("Helvetica-Bold")
+
+    .fontSize(12)
+
+    .fillColor("#14365a")
+
+    .text(
+
+      `Subtotal ${Number(data.subtotal).toFixed(2)}` +
+
+      `    GST ${Number(data.gst_amount).toFixed(2)}` +
+
+      `    Total INR ${Number(data.total).toFixed(2)}`,
+
+      {
+
+        align: "right",
+
+      }
+
+    );
+
+
+  pdf.end();
+
+
+  return ready;
+
+}
+
+
+// =====================================================
+// 17-22. QUOTATION AND INVOICE LIST / DETAILS / PDF
+// =====================================================
+
+for (const [name, Model] of [
+
+  ["Quotation", Quotation],
+
+  ["Invoice", Invoice],
+
+]) {
+
+
+  // GET ALL QUOTATIONS / INVOICES
+
+  exports["list" + name + "s"] = api(
+
+    async (req, res, branch_id) => {
+
+      const data = await Model.findAll({
+
+        where: {
+
+          branch_id: id(branch_id),
+
+          v3_data: {
+
+            [Op.ne]: null,
+
+          },
+
+        },
+
+        attributes: {
+
+          exclude: ["v3_data"],
+
+        },
+
+        order: [["id", "DESC"]],
+
+        limit: 50,
+
+        offset:
+          (id(req.query.page ?? 1) - 1) * 50,
+
+      });
+
+
+      return res.status(200).json({
+
+        success: true,
+
+        data,
+
+      });
+
+    }
+
+  );
+
+
+  // GET SINGLE QUOTATION / INVOICE
+
+  exports["get" + name] = api(
+
+    async (req, res) => {
+
+      const data = await getDoc(
+        Model,
+        req
+      );
+
+
+      return res.status(200).json({
+
+        success: true,
+
+        data,
+
+      });
+
+    }
+
+  );
+
+
+  // GET QUOTATION / INVOICE PDF
+
+  exports[name.toLowerCase() + "Pdf"] = api(
+
+    async (req, res) => {
+
+      const doc = await getDoc(
+        Model,
+        req
+      );
+
+
+      const file = await printDoc(
+
+        doc,
+
+        Model === Invoice
+
+      );
+
+
+      return res
+
+        .type("application/pdf")
+
+        .send(file);
+
+    }
+
+  );
+
+}
+
+
+// =====================================================
+// END OF SALES V3 CONTROLLER
+// =====================================================
