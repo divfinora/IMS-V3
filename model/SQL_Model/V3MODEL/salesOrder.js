@@ -7,7 +7,11 @@ module.exports = sequelize.define(
   {
     id: { type: DataTypes.INTEGER, primaryKey: true, autoIncrement: true },
     so_number: { type: DataTypes.TEXT, allowNull: false, unique: true },
-    quotation_id: { type: DataTypes.INTEGER, allowNull: false, unique: true },
+   quotation_id: {
+  type: DataTypes.INTEGER,
+  allowNull: true,
+  unique: true,
+},
     branch_id: { type: DataTypes.INTEGER, allowNull: false },
     client_id: { type: DataTypes.INTEGER, allowNull: false },
     customer_po_number: { type: DataTypes.TEXT },
