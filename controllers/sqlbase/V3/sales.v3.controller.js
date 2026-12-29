@@ -18,6 +18,9 @@ const { generateDCPDF } = require(
   "../../../utils/deliveryChallan.pdf"
 );
 
+const generateSOPDF = require(
+  "../../../utils/generateSOPDF"
+);
 // =====================================================
 // COMMON VALIDATION
 // =====================================================
@@ -61,6 +64,34 @@ function scaled(value) {
 }
 
 
+
+// =====================================================
+// CLEAN SALES ORDER RESPONSE
+// =====================================================
+
+function cleanSalesOrder(order) {
+
+  if (!order) return null;
+
+  const {
+    so_pdf,
+    ...data
+  } = order;
+
+  const pdfGenerated = Boolean(
+    order.so_pdf_generated_at
+  );
+
+  return {
+    ...data,
+
+    pdf_generated: pdfGenerated,
+
+    pdf_url: pdfGenerated
+      ? `/sql/v3/sales/sales-orders/${order.id}/pdf`
+      : null,
+  };
+}
 // =====================================================
 // COMMON API ERROR HANDLER
 // =====================================================
@@ -947,7 +978,19 @@ if (directlyConvertToSO) {
   return salesOrder;
 
 }
+// =====================================================
+// GENERATE QUOTATION NUMBER
+// =====================================================
 
+const [sequence] = await docQuery(
+  `
+  SELECT nextval(
+    'public.v3_qt_seq'
+  ) AS number
+  `,
+  {},
+  transaction
+);
 
         const quotation_no =
           `V3-QT-${branch_id}-` +
@@ -1067,7 +1110,305 @@ return res.status(201).json({
 // DIRECT SALES ORDER CREATION
 // WITHOUT QUOTATION
 // =====================================================
+// =====================================================
+// AUTO GENERATE AND SAVE SALES ORDER PDF
+// =====================================================
 
+async function createAndSaveSOPDF(
+  sales_order_id,
+  branch_id,
+  transaction
+) {
+
+  // GET SALES ORDER DETAILS
+
+  const [order] = await docQuery(
+    `
+    SELECT
+
+      so.*,
+
+      q.quotation_no,
+
+      to_jsonb(b) AS branch_data,
+
+      to_jsonb(comp) AS company_data,
+
+      to_jsonb(c) AS client_data
+
+    FROM public.v3_sales_orders so
+
+    INNER JOIN public.branches b
+      ON b.id = so.branch_id
+
+    INNER JOIN public.companies comp
+      ON comp.id = b.company_id
+
+    INNER JOIN public.clients c
+      ON c.id = so.client_id
+      AND c.branch_id = so.branch_id
+
+    LEFT JOIN public.quotations q
+      ON q.id = so.quotation_id
+      AND q.branch_id = so.branch_id
+
+    WHERE so.id = :sales_order_id
+
+    AND so.branch_id = :branch_id
+    `,
+    {
+      sales_order_id,
+      branch_id,
+    },
+    transaction
+  );
+
+  check(
+    order,
+    "Sales order details unavailable",
+    404
+  );
+
+
+  // GET SALES ORDER ITEMS
+
+  const items = await docQuery(
+    `
+    SELECT *
+
+    FROM public.v3_sales_order_items
+
+    WHERE sales_order_id = :sales_order_id
+
+    ORDER BY id ASC
+    `,
+    {
+      sales_order_id,
+    },
+    transaction
+  );
+
+  check(
+    items.length > 0,
+    "Sales order items not found",
+    409
+  );
+
+
+  const company = order.company_data;
+  const branch = order.branch_data;
+  const client = order.client_data;
+
+
+  // ADDRESS FORMAT
+
+  const formatAddress = (data) => {
+
+    return [
+      data.address,
+      data.city,
+      data.state,
+      data.pincode,
+    ]
+      .filter(Boolean)
+      .join(", ");
+
+  };
+
+
+  // COMPANY LOGO
+
+  let logo = "";
+
+  if (company.logo) {
+
+    try {
+
+      const url = new URL(company.logo);
+
+      if (
+        url.origin === "https://res.cloudinary.com" &&
+        !url.username &&
+        !url.password &&
+        url.pathname.includes("/image/upload/")
+      ) {
+
+        url.pathname = url.pathname.replace(
+          "/image/upload/",
+          "/image/upload/w_300,h_240,c_limit,f_png/"
+        );
+
+        const response = await fetch(url, {
+          redirect: "error",
+          signal: AbortSignal.timeout(5000),
+        });
+
+        if (
+          response.ok &&
+          response.headers
+            .get("content-type")
+            ?.startsWith("image/png")
+        ) {
+
+          const chunks = [];
+
+          let size = 0;
+
+          for await (const chunk of response.body) {
+
+            size += chunk.length;
+
+            if (size > 2000000) {
+              throw new Error("Logo too large");
+            }
+
+            chunks.push(chunk);
+          }
+
+          logo =
+            "data:image/png;base64," +
+            Buffer.concat(chunks).toString("base64");
+        }
+      }
+
+    } catch (error) {
+
+      console.warn("SO company logo unavailable");
+
+    }
+
+  }
+
+
+  // GENERATE SALES ORDER PDF
+
+  const pdfBuffer = await generateSOPDF({
+
+    logo,
+
+    branch: {
+
+      company_name:
+        company.company_name,
+
+      address:
+        formatAddress(branch) ||
+        formatAddress(company),
+
+      registered_office:
+        formatAddress(company),
+
+      gst_number:
+        branch.gst_number ||
+        company.gst_number,
+
+      email:
+        company.email ||
+        branch.email,
+
+      cin:
+        company.cin ||
+        company.cin_number ||
+        "",
+
+    },
+
+    salesOrder: order,
+
+    client: {
+
+      name: client.name,
+
+      client_code: client.client_code,
+
+      gst_number: client.gst_number,
+
+      address: client.address,
+
+    },
+
+    items,
+
+    details: {
+
+      billToStateCode:
+        client.gst_number?.slice(0, 2) || "",
+
+      shipToStateCode:
+        order.ship_to_state_code || "",
+
+      reverseCharge:
+        order.reverse_charge || "",
+
+      otherTerm:
+        order.other_term || "",
+
+      taxLabel: "GST",
+
+    },
+
+  });
+
+
+  check(
+    Buffer.isBuffer(pdfBuffer) &&
+    pdfBuffer.length > 0,
+    "Sales order PDF generation failed",
+    500
+  );
+
+
+  // SAVE PDF
+
+  const [saved] = await sequelize.query(
+    `
+    UPDATE public.v3_sales_orders
+
+    SET
+
+      so_pdf = $1,
+
+      so_pdf_generated_at = NOW()
+
+    WHERE id = $2
+
+    AND branch_id = $3
+
+    RETURNING id, so_pdf_generated_at
+    `,
+    {
+      bind: [
+        pdfBuffer,
+        sales_order_id,
+        branch_id,
+      ],
+
+      type: QueryTypes.SELECT,
+
+      transaction,
+    }
+  );
+
+  check(
+    saved,
+    "Sales order PDF save failed",
+    500
+  );
+
+
+  return {
+
+    pdf_generated: true,
+
+    so_pdf_generated_at:
+      saved.so_pdf_generated_at,
+
+    pdf_url:
+      `/sql/v3/sales/sales-orders/${sales_order_id}/pdf`,
+
+  };
+
+}
 async function createDirectSalesOrder({
 
   branch_id,
@@ -1447,13 +1788,25 @@ async function createDirectSalesOrder({
   // RETURN SALES ORDER
   // =====================================================
 
-  return {
+// =====================================================
+// AUTO GENERATE DIRECT SALES ORDER PDF
+// =====================================================
 
-    ...salesOrder,
+const pdfDetails = await createAndSaveSOPDF(
+  salesOrder.id,
+  branch_id,
+  transaction
+);
 
-    items: salesOrderItems,
+return {
 
-  };
+  ...cleanSalesOrder(salesOrder),
+
+  items: salesOrderItems,
+
+  ...pdfDetails,
+
+};
 
 }
 
@@ -1499,15 +1852,17 @@ async function getDoc(Model, req, transaction) {
 // =====================================================
 // 5. APPROVE QUOTATION + AUTO CREATE SALES ORDER
 // =====================================================
-
 exports.approveQuotation = api(
   async (req, res, branch_id) => {
 
     branch_id = id(branch_id);
 
-
     const result = await sequelize.transaction(
       async (transaction) => {
+
+        // =====================================================
+        // 1. GET AND LOCK QUOTATION
+        // =====================================================
 
         const qt = await getDoc(
           Quotation,
@@ -1515,15 +1870,16 @@ exports.approveQuotation = api(
           transaction
         );
 
-
         check(
           ["pending", "approved"].includes(qt.status),
-
           "Quotation cannot be approved",
-
           409
         );
 
+
+        // =====================================================
+        // 2. CHECK EXISTING SALES ORDER
+        // =====================================================
 
         const [existingSO] = await docQuery(
           `
@@ -1554,43 +1910,47 @@ exports.approveQuotation = api(
           );
 
           return {
-
             quotation: qt,
 
-            sales_order: existingSO,
+            sales_order: cleanSalesOrder(existingSO),
 
             created: false,
-
           };
 
         }
 
 
+        // =====================================================
+        // 3. VALIDATE QUOTATION ITEMS
+        // =====================================================
+
         const data = qt.v3_data;
 
-
         check(
+          data &&
           Array.isArray(data.items) &&
           data.items.length > 0,
 
-          "Quotation items unavailable"
+          "Quotation items unavailable",
+          409
         );
 
+
+        // =====================================================
+        // 4. CHECK CUSTOMER
+        // =====================================================
 
         const client = await Client.findOne({
 
           where: {
-
             id: qt.client_id,
             branch_id,
             client_type: "CUSTOMER",
-
           },
 
           transaction,
 
         });
-
 
         check(
           client,
@@ -1599,26 +1959,31 @@ exports.approveQuotation = api(
         );
 
 
+        // =====================================================
+        // 5. APPROVE QUOTATION
+        // =====================================================
+
         if (qt.status === "pending") {
 
           await qt.update(
-
             {
-
               status: "approved",
 
               approved_by: req.user.id,
 
               approved_at: new Date(),
-
             },
-
-            { transaction }
-
+            {
+              transaction,
+            }
           );
 
         }
 
+
+        // =====================================================
+        // 6. AUTO GENERATE SALES ORDER NUMBER
+        // =====================================================
 
         const [sequence] = await docQuery(
           `
@@ -1630,11 +1995,14 @@ exports.approveQuotation = api(
           transaction
         );
 
-
         const so_number =
           `SO-${branch_id}-` +
           String(sequence.number).padStart(4, "0");
 
+
+        // =====================================================
+        // 7. CREATE SALES ORDER
+        // =====================================================
 
         const [salesOrder] = await docQuery(
           `
@@ -1644,12 +2012,16 @@ exports.approveQuotation = api(
             quotation_id,
             client_id,
             branch_id,
+
             customer_po_number,
+
             billing_address,
             shipping_address,
+
             subtotal,
             gst_amount,
             total_amount,
+
             status,
             created_by
 
@@ -1661,12 +2033,16 @@ exports.approveQuotation = api(
             :quotation_id,
             :client_id,
             :branch_id,
+
             :customer_po_number,
+
             :billing_address,
             :shipping_address,
+
             :subtotal,
             :gst_amount,
             :total_amount,
+
             'pending',
             :created_by
 
@@ -1675,7 +2051,6 @@ exports.approveQuotation = api(
           RETURNING *
           `,
           {
-
             so_number,
 
             quotation_id: qt.id,
@@ -1704,11 +2079,21 @@ exports.approveQuotation = api(
             total_amount: data.total,
 
             created_by: req.user.id,
-
           },
           transaction
         );
 
+
+        check(
+          salesOrder,
+          "Sales order creation failed",
+          409
+        );
+
+
+        // =====================================================
+        // 8. SALES ORDER PRODUCT FIELDS
+        // =====================================================
 
         const productFields = [
 
@@ -1718,43 +2103,52 @@ exports.approveQuotation = api(
           "item_code",
           "sku",
           "model_no",
+
           "material_grade",
           "color",
           "insulation_sheath",
+
           "type",
           "conductor",
           "core_pair",
+
           "size",
           "voltage_grade",
           "standard_is",
+
           "bundle_size",
           "unit",
           "typical_application",
+
           "brand",
           "hsn",
           "item_description",
+
           "serial_no",
           "batch_no",
 
         ];
 
 
+        // =====================================================
+        // 9. CREATE SALES ORDER ITEMS
+        // =====================================================
+
+        const salesOrderItems = [];
+
         for (const item of data.items) {
 
           const product = Object.fromEntries(
 
             productFields.map((key) => [
-
               key,
-
               item[key] ?? null,
-
             ])
 
           );
 
 
-          await sequelize.query(
+          const [createdItem] = await docQuery(
             `
             INSERT INTO public.v3_sales_order_items (
 
@@ -1764,10 +2158,14 @@ exports.approveQuotation = api(
               ${productFields.join(", ")},
 
               specification,
+
               ordered_quantity,
+
               unit_price,
+
               gst_percent,
               gst_amount,
+
               subtotal,
               total_amount
 
@@ -1783,56 +2181,88 @@ exports.approveQuotation = api(
               ).join(", ")},
 
               CAST(:specification AS JSONB),
+
               :ordered_quantity,
+
               :unit_price,
+
               :gst_percent,
               :gst_amount,
+
               :subtotal,
               :total_amount
 
             )
+
+            RETURNING *
             `,
             {
+              ...product,
 
-              replacements: {
+              sales_order_id: salesOrder.id,
 
-                ...product,
+              stock_id: item.stock_id,
 
-                sales_order_id: salesOrder.id,
+              specification: JSON.stringify(
+                item.specification ?? {}
+              ),
 
-                stock_id: item.stock_id,
+              ordered_quantity: item.quantity,
 
-                specification: JSON.stringify(
-                  item.specification ?? {}
-                ),
+              unit_price: item.unit_price,
 
-                ordered_quantity: item.quantity,
+              gst_percent: item.gst_percent,
 
-                unit_price: item.unit_price,
+              gst_amount: item.gst_amount,
 
-                gst_percent: item.gst_percent,
+              subtotal: item.subtotal,
 
-                gst_amount: item.gst_amount,
+              total_amount: item.amount,
 
-                subtotal: item.subtotal,
-
-                total_amount: item.amount,
-
-              },
-
-              transaction,
-
-            }
+            },
+            transaction
           );
+
+
+          check(
+            createdItem,
+            "Sales order item creation failed",
+            409
+          );
+
+          salesOrderItems.push(createdItem);
 
         }
 
+
+        // =====================================================
+        // 10. AUTO GENERATE AND SAVE SALES ORDER PDF
+        // =====================================================
+
+        const pdfDetails = await createAndSaveSOPDF(
+          salesOrder.id,
+          branch_id,
+          transaction
+        );
+
+
+        // =====================================================
+        // 11. RETURN NEW SALES ORDER
+        // =====================================================
 
         return {
 
           quotation: qt,
 
-          sales_order: salesOrder,
+          sales_order: {
+
+            ...cleanSalesOrder(salesOrder),
+
+            items: salesOrderItems,
+
+            ...pdfDetails,
+
+          },
 
           created: true,
 
@@ -1842,12 +2272,16 @@ exports.approveQuotation = api(
     );
 
 
+    // =====================================================
+    // 12. FINAL RESPONSE
+    // =====================================================
+
     return res.status(200).json({
 
       success: true,
 
       message: result.created
-        ? "Quotation approved and sales order created"
+        ? "Quotation approved, sales order created and PDF generated successfully"
         : "Sales order already exists",
 
       ...result,
@@ -1856,7 +2290,68 @@ exports.approveQuotation = api(
 
   }
 );
+// =====================================================
+// GET SALES ORDER PDF
+// =====================================================
 
+exports.salesOrderPdf = api(
+  async (req, res, branch_id) => {
+
+    const sales_order_id = id(req.params.id);
+
+    const [order] = await docQuery(
+      `
+      SELECT
+
+        id,
+        so_number,
+        so_pdf,
+        so_pdf_generated_at
+
+      FROM public.v3_sales_orders
+
+      WHERE id = :sales_order_id
+
+      AND branch_id = :branch_id
+      `,
+      {
+        sales_order_id,
+        branch_id: id(branch_id),
+      }
+    );
+
+
+    check(
+      order,
+      "Sales order not found",
+      404
+    );
+
+
+    check(
+      order.so_pdf?.length,
+      "Sales order PDF not generated",
+      404
+    );
+
+
+    res.set(
+      "Content-Disposition",
+      `inline; filename="SO-${order.id}.pdf"`
+    );
+
+    res.set(
+      "Cache-Control",
+      "private, no-store"
+    );
+
+
+    return res
+      .type("application/pdf")
+      .send(order.so_pdf);
+
+  }
+);
 
 
 
@@ -6223,17 +6718,6 @@ async function v3Pdf(html) {
 }
 
 
-// =====================================================
-// 15. GET SO / PL / DC DOCUMENT
-// PDF / HTML / JSON
-// =====================================================
-
-// =====================================================
-// GET SALES DOCUMENT
-// SALES ORDER / PACKING LIST / DELIVERY CHALLAN
-// PDF / HTML / JSON
-// =====================================================
-
 exports.getSalesDocument = api(
   async (req, res, branch_id) => {
 
@@ -7526,8 +8010,3 @@ for (const [name, Model] of [
   );
 
 }
-
-
-// =====================================================
-// END OF SALES V3 CONTROLLER
-// =====================================================
