@@ -26,6 +26,78 @@ console.log(
 
 
 // =====================================================
+// VALIDATE ALL CONTROLLER FUNCTIONS
+// =====================================================
+
+const requiredFunctions = [
+
+  // Customer
+  "listClients",
+  "createClient",
+  "getSalesDashboard",
+  // Inventory
+  "items",
+
+  // Quotation
+  "createQuotation",
+  "listQuotations",
+  "getQuotation",
+  "quotationPdf",
+  "approveQuotation",
+
+  // Sales Order
+  "getSalesOrders",
+  "getSingleSalesOrder",
+  "updateSalesOrderStatus",
+
+  // Packing List
+  "createPackingList",
+  "getPackingLists",
+  "getPendingPackingLists",
+  "approvePackingList",
+  "rejectPackingList",
+
+  // Delivery Challan
+  "getDeliveryChallans",
+
+  // Documents
+  "getSalesDocument",
+
+  // Invoice
+  "convertInvoice",
+  "listInvoices",
+  "getInvoice",
+  "invoicePdf",
+
+];
+
+
+const missingFunctions = requiredFunctions.filter(
+
+  (name) => typeof sales[name] !== "function"
+
+);
+
+
+if (missingFunctions.length > 0) {
+
+  throw new Error(
+
+    "❌ Missing Sales Controller Functions: " +
+
+    missingFunctions.join(", ")
+
+  );
+
+}
+
+
+console.log(
+  "✅ All Sales Controller Functions Verified"
+);
+
+
+// =====================================================
 // AUTHENTICATION
 // =====================================================
 
@@ -35,214 +107,523 @@ router.use(auth.auth);
 
 
 // =====================================================
-// ENTIRE SALES MODULE PERMISSION
+// SUPER ADMIN ONLY MIDDLEWARE
+// =====================================================
+
+function superAdminOnly(req, res, next) {
+
+  if (req.user?.role !== "super_admin") {
+
+    return res.status(403).json({
+
+      success: false,
+
+      message: "Access denied. Super Admin only",
+
+    });
+
+  }
+
+  return next();
+
+}
+
+
+// =====================================================
+// SALES / INVENTORY / SUPER ADMIN ACCESS
+// =====================================================
+
+function documentAccess(req, res, next) {
+
+  const user = req.user;
+
+
+  // SUPER ADMIN ACCESS
+
+  if (user?.role === "super_admin") {
+
+    return next();
+
+  }
+
+
+  // EMPLOYEE ACCESS
+
+  if (
+
+    user?.role === "employee" &&
+
+    user.branch_id &&
+
+    (
+
+      user.permissions?.sales ||
+
+      user.permissions?.inventory
+
+    )
+
+  ) {
+
+    return next();
+
+  }
+
+
+  return res.status(403).json({
+
+    success: false,
+
+    message: "Sales or Inventory permission required",
+
+  });
+
+}
+
+
+// =====================================================
+// 1. SUPER ADMIN - PACKING LIST APPROVAL
+// =====================================================
+
+router.get(
+  "/sales/dashboard",
+  sales.getSalesDashboard
+);
+// GET ALL PENDING PACKING LISTS
+
+router.get(
+
+  "/packing-lists/pending",
+
+  superAdminOnly,
+
+  sales.getPendingPackingLists
+
+);
+
+
+// APPROVE PACKING LIST
+// AUTO CREATE DELIVERY CHALLAN
+
+router.patch(
+
+  "/packing-lists/:id/approve",
+
+  superAdminOnly,
+
+  sales.approvePackingList
+
+);
+
+
+// REJECT PACKING LIST
+// RELEASE PACKED QUANTITY
+
+router.patch(
+
+  "/packing-lists/:id/reject",
+
+  superAdminOnly,
+
+  sales.rejectPackingList
+
+);
+
+
+console.log(
+  "✅ Packing List Approval Routes Loaded"
+);
+
+
+// =====================================================
+// 2. DELIVERY CHALLAN MANAGEMENT
+// =====================================================
+
+
+// GET ALL DELIVERY CHALLANS
+
+router.get(
+
+  "/delivery-challans",
+
+  documentAccess,
+
+  sales.getDeliveryChallans
+
+);
+
+
+console.log(
+  "✅ Delivery Challan Routes Loaded"
+);
+
+
+// =====================================================
+// 3. SALES DOCUMENT MANAGEMENT
+// =====================================================
+
+
+// SALES ORDER PDF / HTML / JSON
+
+router.get(
+
+  "/so/:id/:format",
+
+  documentAccess,
+
+  (req, res, next) => {
+
+    req.params.kind = "so";
+
+    next();
+
+  },
+
+  sales.getSalesDocument
+
+);
+
+
+// PACKING LIST PDF / HTML / JSON
+
+router.get(
+
+  "/pl/:id/:format",
+
+  documentAccess,
+
+  (req, res, next) => {
+
+    req.params.kind = "pl";
+
+    next();
+
+  },
+
+  sales.getSalesDocument
+
+);
+
+
+// DELIVERY CHALLAN PDF / HTML / JSON
+
+router.get(
+
+  "/dc/:id/:format",
+
+  documentAccess,
+
+  (req, res, next) => {
+
+    req.params.kind = "dc";
+
+    next();
+
+  },
+
+  sales.getSalesDocument
+
+);
+
+
+console.log(
+  "✅ Sales Document Routes Loaded"
+);
+
+
+// =====================================================
+// 4. PACKING LIST MANAGEMENT
+// SALES AND INVENTORY EMPLOYEE
+// =====================================================
+
+
+// CREATE PACKING LIST
+
+router.post(
+
+  "/sales-orders/:id/packing-lists",
+
+  documentAccess,
+
+  (req, res, next) => {
+
+    if (!req.user.branch_id) {
+
+      return res.status(403).json({
+
+        success: false,
+
+        message: "Store account required",
+
+      });
+
+    }
+
+    next();
+
+  },
+
+  sales.createPackingList
+
+);
+
+
+// GET SALES ORDER WISE PACKING LISTS
+
+router.get(
+
+  "/sales-orders/:id/packing-lists",
+
+  documentAccess,
+
+  (req, res, next) => {
+
+    if (!req.user.branch_id) {
+
+      return res.status(403).json({
+
+        success: false,
+
+        message: "Store account required",
+
+      });
+
+    }
+
+    next();
+
+  },
+
+  sales.getPackingLists
+
+);
+
+
+console.log(
+  "✅ Packing List Routes Loaded"
+);
+
+
+// =====================================================
+// REMAINING SALES MODULE PERMISSION
 // =====================================================
 
 router.use(checkPermission("sales"));
 
 
 // =====================================================
-// 1. CUSTOMER MANAGEMENT
+// 5. CUSTOMER MANAGEMENT
 // =====================================================
 
-// Get All Customers
+
+// GET ALL CUSTOMERS
 
 router.get(
+
   "/clients",
+
   sales.listClients
+
 );
 
 
-// Create Customer
+// CREATE CUSTOMER
 
 router.post(
+
   "/clients-create",
+
   sales.createClient
+
+);
+
+
+console.log(
+  "✅ Customer Routes Loaded"
 );
 
 
 // =====================================================
-// 2. INVENTORY ITEMS
+// 6. INVENTORY ITEMS
 // =====================================================
 
-// Get Available Inventory Items
+
+// GET AVAILABLE INVENTORY ITEMS
 
 router.get(
+
   "/items",
+
   sales.items
+
+);
+
+
+console.log(
+  "✅ Inventory Item Routes Loaded"
 );
 
 
 // =====================================================
-// 3. QUOTATION MANAGEMENT
+// 7. QUOTATION MANAGEMENT
 // =====================================================
 
-// Create Quotation
+
+// CREATE QUOTATION
 
 router.post(
+
   "/qt-gen",
+
   sales.createQuotation
+
 );
 
 
-// Get All Quotations
+// GET ALL QUOTATIONS
 
 router.get(
+
   "/quotations",
+
   sales.listQuotations
+
 );
 
 
-// Get Single Quotation
+// GET SINGLE QUOTATION
 
 router.get(
+
   "/quotations/:id",
+
   sales.getQuotation
+
 );
 
 
-// Download Quotation PDF
+// DOWNLOAD QUOTATION PDF
 
 router.get(
+
   "/quotations/:id/pdf",
+
   sales.quotationPdf
+
 );
 
 
-// Approve Quotation + Auto Create Sales Order
+// APPROVE QUOTATION
+// AUTO CREATE SALES ORDER
 
 router.put(
+
   "/approve/:id",
+
   sales.approveQuotation
+
+);
+
+
+console.log(
+  "✅ Quotation Routes Loaded"
 );
 
 
 // =====================================================
-// 4. SALES ORDER MANAGEMENT
-// 5. PACKING LIST MANAGEMENT
-// 6. DELIVERY CHALLAN MANAGEMENT
+// 8. SALES ORDER MANAGEMENT
 // =====================================================
 
-if (typeof sales.mountSalesOrders === "function") {
 
-  // Merged Controller Version
+// GET ALL SALES ORDERS
 
-  sales.mountSalesOrders(router);
+router.get(
 
-  console.log("✅ Sales Order Routes Loaded");
+  "/sales-orders",
 
-  console.log("✅ Packing List Routes Loaded");
+  sales.getSalesOrders
 
-  console.log("✅ Delivery Challan Routes Loaded");
-
-} else {
-
-  // Individual Controller Functions Version
-
-  const requiredFunctions = [
-    "getSalesOrders",
-    "getSingleSalesOrder",
-    "updateSalesOrderStatus",
-    "createPackingList",
-    "getPackingLists",
-  ];
+);
 
 
-  const missingFunctions = requiredFunctions.filter(
-    (name) => typeof sales[name] !== "function"
-  );
+// GET SINGLE SALES ORDER
+
+router.get(
+
+  "/sales-orders/:id",
+
+  sales.getSingleSalesOrder
+
+);
 
 
-  if (missingFunctions.length > 0) {
+// CONFIRM / HOLD / RESUME / CANCEL
 
-    throw new Error(
-      "❌ Missing Sales Controller Functions: " +
-      missingFunctions.join(", ")
-    );
+router.patch(
 
-  }
+  "/sales-orders/:id/actions/:action",
 
+  sales.updateSalesOrderStatus
 
-  // Get All Sales Orders
-
-  router.get(
-    "/sales-orders",
-    sales.getSalesOrders
-  );
+);
 
 
-  // Get Single Sales Order
-
-  router.get(
-    "/sales-orders/:id",
-    sales.getSingleSalesOrder
-  );
-
-
-  // Confirm, Hold, Resume, Cancel
-
-  router.patch(
-    "/sales-orders/:id/actions/:action",
-    sales.updateSalesOrderStatus
-  );
-
-
-  // Create Packing List
-
-  router.post(
-    "/sales-orders/:id/packing-lists",
-    sales.createPackingList
-  );
-
-
-  // Get All Packing Lists
-
-  router.get(
-    "/sales-orders/:id/packing-lists",
-    sales.getPackingLists
-  );
-
-
-  console.log("✅ Sales Order Routes Loaded");
-
-  console.log("✅ Packing List Routes Loaded");
-
-}
+console.log(
+  "✅ Sales Order Routes Loaded"
+);
 
 
 // =====================================================
-// 7. INVOICE MANAGEMENT
+// 9. INVOICE MANAGEMENT
 // =====================================================
 
-// Convert Quotation to Invoice
+
+// CONVERT QUOTATION TO INVOICE
 
 router.post(
+
   "/gt/:id/convert-invoice",
+
   sales.convertInvoice
+
 );
 
 
-// Get All Invoices
+// GET ALL INVOICES
 
 router.get(
+
   "/invoices",
+
   sales.listInvoices
+
 );
 
 
-// Get Single Invoice
+// GET SINGLE INVOICE
 
 router.get(
+
   "/invoices/:id",
+
   sales.getInvoice
+
 );
 
 
-// Download Invoice PDF
+// DOWNLOAD INVOICE PDF
 
 router.get(
+
   "/invoices/:id/pdf",
+
   sales.invoicePdf
+
+);
+
+
+console.log(
+  "✅ Invoice Routes Loaded"
 );
 
 
