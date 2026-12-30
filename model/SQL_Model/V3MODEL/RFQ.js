@@ -1,3 +1,4 @@
+
 const { DataTypes } = require("sequelize");
 
 // =====================================================
@@ -36,10 +37,7 @@ module.exports = (sequelize) => {
       companyName: {
         type: DataTypes.STRING(255),
         field: "company_name",
-        allowNull: false,
-        validate: {
-          notEmpty: true,
-        },
+        allowNull: true,
       },
 
       companyId: {
@@ -68,7 +66,7 @@ module.exports = (sequelize) => {
       requiredBy: {
         type: DataTypes.DATEONLY,
         field: "required_by",
-        allowNull: false,
+        allowNull: true,
       },
 
       // SUPPLIER INFORMATION
@@ -94,10 +92,7 @@ module.exports = (sequelize) => {
       deliveryAddress: {
         type: DataTypes.TEXT,
         field: "delivery_address",
-        allowNull: false,
-        validate: {
-          notEmpty: true,
-        },
+        allowNull: true,
       },
 
       paymentTerms: {
