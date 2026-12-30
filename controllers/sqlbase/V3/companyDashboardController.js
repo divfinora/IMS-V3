@@ -12,12 +12,14 @@ WITH company_branches AS (
   FROM public.branches
   WHERE company_id = :companyId
 ),
+
 stock_rows AS (
   SELECT s.*,
     NULLIF(UPPER(TRIM(s.unit)), '') AS dashboard_uom
   FROM public.stocks s
   JOIN company_branches b ON b.id = s.branch_id
 ),
+
 in_rows AS (
   SELECT i.*,
     NULLIF(UPPER(TRIM(i.uom)), '') AS dashboard_uom
@@ -25,12 +27,14 @@ in_rows AS (
   JOIN company_branches b ON b.id::text = i.branch_id
   WHERE i.company_id = :companyIdText
 ),
+
 movement_rows AS (
   SELECT m.*, s.dashboard_uom
   FROM public.stock_movements m
   JOIN company_branches b ON b.id = m.branch_id
   LEFT JOIN stock_rows s ON s.id = m.stock_id
 ),
+
 posted_grns AS (
   SELECT g.id, g.branch_id
   FROM public.grns g
@@ -213,12 +217,22 @@ exports.getCompanyDashboard = async (req, res) => {
         // =============================================
 
         const [receiptPricing] = await select(SCOPE + `
-  SELECT SUM(taxable_amount)::text AS purchase_receipt_value,
-    SUM(total_amount)::text AS receipt_invoice_value,
-    COUNT(taxable_amount) AS priced_receipt_items,
-    COUNT(*) FILTER (WHERE taxable_amount IS NULL) AS unpriced_receipt_items
-  FROM in_rows
-`);
+          SELECT
+            SUM(taxable_amount)::text
+              AS purchase_receipt_value,
+
+            SUM(total_amount)::text
+              AS receipt_invoice_value,
+
+            COUNT(taxable_amount)
+              AS priced_receipt_items,
+
+            COUNT(*) FILTER (
+              WHERE taxable_amount IS NULL
+            ) AS unpriced_receipt_items
+
+          FROM in_rows
+        `);
 
         const stores = await select(SCOPE + `,
 
@@ -254,12 +268,25 @@ exports.getCompanyDashboard = async (req, res) => {
           input_summary AS (
             SELECT branch_id,
 
-              SUM(quantity) FILTER (WHERE dashboard_uom = :uom) AS stock_in,
-              SUM(taxable_amount)::text AS purchase_receipt_value,
-              SUM(total_amount)::text AS receipt_invoice_value,
-              COUNT(taxable_amount) AS priced_receipt_items,
-              COUNT(*) FILTER (WHERE taxable_amount IS NULL) AS unpriced_receipt_items
-            FROM in_rows GROUP BY branch_id
+              SUM(quantity) FILTER (
+                WHERE dashboard_uom = :uom
+              ) AS stock_in,
+
+              SUM(taxable_amount)::text
+                AS purchase_receipt_value,
+
+              SUM(total_amount)::text
+                AS receipt_invoice_value,
+
+              COUNT(taxable_amount)
+                AS priced_receipt_items,
+
+              COUNT(*) FILTER (
+                WHERE taxable_amount IS NULL
+              ) AS unpriced_receipt_items
+
+            FROM in_rows
+            GROUP BY branch_id
           ),
 
           purchase_summary AS (
@@ -309,9 +336,15 @@ exports.getCompanyDashboard = async (req, res) => {
             s.low_stock,
             s.out_of_stock,
 
-            i.stock_in, i.purchase_receipt_value, i.receipt_invoice_value,
-            i.priced_receipt_items, i.unpriced_receipt_items,
-            p.purchase, m.sale, m.stock_out,
+            i.stock_in,
+            i.purchase_receipt_value,
+            i.receipt_invoice_value,
+            i.priced_receipt_items,
+            i.unpriced_receipt_items,
+
+            p.purchase,
+            m.sale,
+            m.stock_out,
             m.sale_quantity,
             m.legacy_stock_in
 
@@ -673,10 +706,34 @@ exports.getCompanyDashboard = async (req, res) => {
             status: company.status,
           },
 
+          // ===========================================
           // DASHBOARD CARDS
+          // ===========================================
 
           summary: {
             totalStores: stores.length,
+
+            // =========================================
+            // NEW: TOTAL ITEMS
+            // =========================================
+
+            totalItems: totalStockRecords,
+
+            // =========================================
+            // NEW: TOTAL QUANTITY
+            // =========================================
+
+            totalQuantity: round(
+              stores.reduce(
+                (sum, s) =>
+                  sum + num(s.stock_qty),
+                0
+              )
+            ),
+
+            // NEW: TOTAL QUANTITY UOM
+
+            totalQuantityUom: uom,
 
             activeStores: stores.filter(
               (s) => s.status === "ACTIVE"
@@ -694,13 +751,23 @@ exports.getCompanyDashboard = async (req, res) => {
             currency: "INR",
 
             pendingRFQs: num(pending.total),
-            purchaseReceiptValue: receiptPricing.purchase_receipt_value ?? null,
-            receiptInvoiceValue: receiptPricing.receipt_invoice_value ?? null,
-            pricedReceiptItems: num(receiptPricing.priced_receipt_items),
-            unpricedReceiptItems: num(receiptPricing.unpriced_receipt_items),
+
+            purchaseReceiptValue:
+              receiptPricing.purchase_receipt_value ?? null,
+
+            receiptInvoiceValue:
+              receiptPricing.receipt_invoice_value ?? null,
+
+            pricedReceiptItems:
+              num(receiptPricing.priced_receipt_items),
+
+            unpricedReceiptItems:
+              num(receiptPricing.unpriced_receipt_items),
           },
 
+          // ===========================================
           // BAR GRAPH
+          // ===========================================
 
           inventoryManagement: {
             period,
@@ -739,7 +806,9 @@ exports.getCompanyDashboard = async (req, res) => {
             ),
           },
 
+          // ===========================================
           // DONUT GRAPH
+          // ===========================================
 
           stockStatus: {
             totalStockRecords,
@@ -749,7 +818,9 @@ exports.getCompanyDashboard = async (req, res) => {
             data: stockStatusData,
           },
 
+          // ===========================================
           // STORE OVERVIEW TABLE
+          // ===========================================
 
           storeOverview: stores.map((s) => ({
             branchId: s.id,
@@ -790,13 +861,23 @@ exports.getCompanyDashboard = async (req, res) => {
               num(s.inventory_value),
               2
             ),
-            purchaseReceiptValue: s.purchase_receipt_value ?? null,
-            receiptInvoiceValue: s.receipt_invoice_value ?? null,
-            pricedReceiptItems: num(s.priced_receipt_items),
-            unpricedReceiptItems: num(s.unpriced_receipt_items),
+
+            purchaseReceiptValue:
+              s.purchase_receipt_value ?? null,
+
+            receiptInvoiceValue:
+              s.receipt_invoice_value ?? null,
+
+            pricedReceiptItems:
+              num(s.priced_receipt_items),
+
+            unpricedReceiptItems:
+              num(s.unpriced_receipt_items),
           })),
 
+          // ===========================================
           // RECENT ACTIVITIES
+          // ===========================================
 
           recentActivities: activities.map((a) => ({
             id: a.event_id,
@@ -814,7 +895,9 @@ exports.getCompanyDashboard = async (req, res) => {
             createdAt: a.event_at,
           })),
 
+          // ===========================================
           // DATA SOURCE INFORMATION
+          // ===========================================
 
           dataSources: {
             stockBalanceAndValue: "stocks",
@@ -830,9 +913,14 @@ exports.getCompanyDashboard = async (req, res) => {
 
             periodTimezone: "Asia/Kolkata",
 
-            purchaseReceiptValue: "inventory_ins.taxable_amount (historical receipts, excluding GST)",
-            receiptInvoiceValue: "inventory_ins.total_amount (historical receipts, including GST)",
-            note: "Receipt totals exclude historical rows without prices. Current inventory value uses stocks only; no stock master synchronization is performed.",
+            purchaseReceiptValue:
+              "inventory_ins.taxable_amount (historical receipts, excluding GST)",
+
+            receiptInvoiceValue:
+              "inventory_ins.total_amount (historical receipts, including GST)",
+
+            note:
+              "Receipt totals exclude historical rows without prices. Current inventory value uses stocks only; no stock master synchronization is performed.",
           },
         };
       }
