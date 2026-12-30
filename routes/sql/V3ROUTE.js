@@ -1,4 +1,5 @@
 const express = require("express");
+const multer = require("multer");
 
 const router = express.Router();
 
@@ -83,6 +84,118 @@ const {
 );
 
 // =====================================================
+// COMPANY LOGO MULTIPART MIDDLEWARE — NEW
+// =====================================================
+
+const allowedLogoTypes = new Set([
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+]);
+
+const companyUpload = multer({
+
+  storage: multer.memoryStorage(),
+
+  limits: {
+
+    fileSize: 2 * 1024 * 1024,
+
+    files: 1,
+
+    fields: 16,
+
+    fieldSize: 64 * 1024,
+
+    parts: 18,
+
+  },
+
+  fileFilter: (req, file, cb) => {
+
+    if (!allowedLogoTypes.has(file.mimetype)) {
+
+      return cb(
+        new Error(
+          "Only JPG, PNG and WEBP images are allowed"
+        )
+      );
+
+    }
+
+    cb(null, true);
+
+  },
+
+}).single("logo");
+
+// =====================================================
+// HANDLE COMPANY UPLOAD ERRORS
+// =====================================================
+
+function parseCompanyForm(req, res, next) {
+
+  companyUpload(req, res, (error) => {
+
+    if (!error) {
+
+      return next();
+
+    }
+
+    if (error.code === "LIMIT_FILE_SIZE") {
+
+      return res.status(400).json({
+
+        success: false,
+
+        message: "Logo size cannot exceed 2MB",
+
+      });
+
+    }
+
+    if (error.code === "LIMIT_UNEXPECTED_FILE") {
+
+      return res.status(400).json({
+
+        success: false,
+
+        message:
+          "Only one logo file is allowed with field name logo",
+
+      });
+
+    }
+
+    if (
+      error.message ===
+      "Only JPG, PNG and WEBP images are allowed"
+    ) {
+
+      return res.status(400).json({
+
+        success: false,
+
+        message: error.message,
+
+      });
+
+    }
+
+    return res.status(400).json({
+
+      success: false,
+
+      message: "Invalid company form data",
+
+    });
+
+  });
+
+}
+
+// =====================================================
 // CONFIGURATION CHECK
 // =====================================================
 
@@ -108,9 +221,13 @@ router.use(controller.auth);
 // =====================================================
 
 router.get("/me", (req, res) => {
+
   return res.status(200).json({
+
     user: req.user,
+
   });
+
 });
 
 // =====================================================
@@ -181,27 +298,35 @@ router.get(
 // =====================================================
 
 router.use((req, res, next) => {
+
   if (
     req.user?.role !== "super_admin" ||
     req.user.is_active === false
   ) {
+
     return res.status(403).json({
+
       success: false,
+
       message: "Access denied. Super Admin only",
+
     });
+
   }
 
   next();
+
 });
 
 // =====================================================
 // COMPANY MANAGEMENT
 // =====================================================
 
-// CREATE COMPANY
+// CREATE COMPANY — FIXED MULTIPART ROUTE
 
 router.post(
   "/companies",
+  parseCompanyForm,
   controller.createCompany
 );
 
