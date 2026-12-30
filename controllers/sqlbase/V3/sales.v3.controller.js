@@ -8010,3 +8010,820 @@ for (const [name, Model] of [
   );
 
 }
+
+
+
+// =====================================================
+// GET ALL PACKING LISTS
+// SALES / INVENTORY / SUPER ADMIN
+// =====================================================
+
+exports.getAllPackingLists = api(
+  async (req, res, branch_id) => {
+
+    const user = req.user;
+
+    const isSuperAdmin =
+      user.role === "super_admin";
+
+
+    // =====================================================
+    // ACCESS CONTROL
+    // =====================================================
+
+    check(
+
+      isSuperAdmin ||
+
+      (
+
+        user.role === "employee" &&
+
+        user.branch_id &&
+
+        (
+
+          user.permissions?.sales === true ||
+
+          user.permissions?.inventory === true
+
+        )
+
+      ),
+
+      "Sales or Inventory permission required",
+
+      403
+
+    );
+
+
+    // =====================================================
+    // PAGINATION
+    // =====================================================
+
+    const page = id(
+      req.query.page || 1
+    );
+
+    const limit = Math.min(
+
+      id(req.query.limit || 20),
+
+      100
+
+    );
+
+    const offset = (page - 1) * limit;
+
+
+    // =====================================================
+    // BRANCH FILTER
+    // =====================================================
+
+    const selectedBranchId = isSuperAdmin
+
+      ? (
+
+          req.query.branch_id
+
+            ? id(req.query.branch_id)
+
+            : null
+
+        )
+
+      : id(user.branch_id);
+
+
+    if (
+
+      !isSuperAdmin &&
+
+      req.query.branch_id
+
+    ) {
+
+      check(
+
+        id(req.query.branch_id) === selectedBranchId,
+
+        "Other store access denied",
+
+        403
+
+      );
+
+    }
+
+
+    // =====================================================
+    // SEARCH
+    // =====================================================
+
+    const search = String(
+
+      req.query.search || ""
+
+    ).trim();
+
+
+    check(
+
+      search.length <= 150,
+
+      "Search must not exceed 150 characters"
+
+    );
+
+
+    // =====================================================
+    // APPROVAL STATUS FILTER
+    // =====================================================
+
+    const status =
+
+      !req.query.status ||
+
+      req.query.status === "all"
+
+        ? null
+
+        : req.query.status;
+
+
+    const allowedStatuses = [
+
+      "pending_approval",
+
+      "approved",
+
+      "rejected",
+
+      "cancelled",
+
+    ];
+
+
+    if (status) {
+
+      check(
+
+        allowedStatuses.includes(status),
+
+        "Invalid packing list status"
+
+      );
+
+    }
+
+
+    // =====================================================
+    // SALES ORDER FILTER
+    // =====================================================
+
+    const sales_order_id =
+
+      req.query.sales_order_id
+
+        ? id(req.query.sales_order_id)
+
+        : null;
+
+
+    // =====================================================
+    // CUSTOMER FILTER
+    // =====================================================
+
+    const client_id =
+
+      req.query.client_id
+
+        ? id(req.query.client_id)
+
+        : null;
+
+
+    // =====================================================
+    // DATE FILTER
+    // =====================================================
+
+    const from_date =
+
+      req.query.from_date || null;
+
+
+    const to_date =
+
+      req.query.to_date || null;
+
+
+    function validatePLDate(value) {
+
+      if (!value) return;
+
+      check(
+
+        typeof value === "string" &&
+
+        /^[1-9]\d{3}-\d{2}-\d{2}$/.test(value) &&
+
+        Number.isFinite(Date.parse(value)) &&
+
+        new Date(value)
+          .toISOString()
+          .slice(0, 10) === value,
+
+        "Invalid date. Use YYYY-MM-DD"
+
+      );
+
+    }
+
+
+    validatePLDate(from_date);
+
+    validatePLDate(to_date);
+
+
+    if (from_date && to_date) {
+
+      check(
+
+        from_date <= to_date,
+
+        "From date cannot be greater than to date"
+
+      );
+
+    }
+
+
+    // =====================================================
+    // COMMON SQL PARAMETERS
+    // =====================================================
+
+    const params = {
+
+      branch_id: selectedBranchId,
+
+      sales_order_id,
+
+      client_id,
+
+      status,
+
+      search: `%${search}%`,
+
+      from_date,
+
+      to_date,
+
+      limit,
+
+      offset,
+
+    };
+
+
+    // =====================================================
+    // COMMON FILTERS
+    // =====================================================
+
+    const filters = `
+
+      FROM public.v3_packing_lists pl
+
+      JOIN public.v3_sales_orders so
+
+        ON so.id = pl.sales_order_id
+
+        AND so.branch_id = pl.branch_id
+
+        AND so.client_id = pl.client_id
+
+      JOIN public.clients c
+
+        ON c.id = pl.client_id
+
+        AND c.branch_id = pl.branch_id
+
+      JOIN public.branches b
+
+        ON b.id = pl.branch_id
+
+      JOIN public.companies co
+
+        ON co.id = b.company_id
+
+      WHERE (
+
+        :branch_id IS NULL
+
+        OR pl.branch_id = :branch_id
+
+      )
+
+      AND (
+
+        :sales_order_id IS NULL
+
+        OR pl.sales_order_id = :sales_order_id
+
+      )
+
+      AND (
+
+        :client_id IS NULL
+
+        OR pl.client_id = :client_id
+
+      )
+
+      AND (
+
+        :status IS NULL
+
+        OR pl.approval_state = :status
+
+        OR (
+
+          :status = 'cancelled'
+
+          AND pl.status = 'cancelled'
+
+        )
+
+      )
+
+      AND (
+
+        :from_date IS NULL
+
+        OR pl.created_at >= (
+
+          CAST(:from_date AS date)::timestamp
+
+          AT TIME ZONE 'Asia/Kolkata'
+
+        )
+
+      )
+
+      AND (
+
+        :to_date IS NULL
+
+        OR pl.created_at < (
+
+          (
+
+            CAST(:to_date AS date) + 1
+
+          )::timestamp
+
+          AT TIME ZONE 'Asia/Kolkata'
+
+        )
+
+      )
+
+      AND (
+
+        pl.packing_number ILIKE :search
+
+        OR so.so_number ILIKE :search
+
+        OR c.name ILIKE :search
+
+        OR c.client_code ILIKE :search
+
+        OR CAST(c.phone AS TEXT) ILIKE :search
+
+        OR b.name ILIKE :search
+
+        OR b.code ILIKE :search
+
+        OR co.company_name ILIKE :search
+
+        OR so.customer_po_number ILIKE :search
+
+        OR pl.print_dc_number ILIKE :search
+
+      )
+
+    `;
+
+
+    // =====================================================
+    // TOTAL RECORDS
+    // =====================================================
+
+    const [countResult] = await docQuery(
+
+      `
+      SELECT
+
+        COUNT(*) AS total_records
+
+      ${filters}
+      `,
+
+      params
+
+    );
+
+
+    const total = Number(
+
+      countResult?.total_records || 0
+
+    );
+
+
+    // =====================================================
+    // FETCH ALL PACKING LISTS
+    // =====================================================
+
+    const packingLists = await docQuery(
+
+      `
+      SELECT
+
+        pl.id,
+
+        pl.packing_number,
+
+        pl.sales_order_id,
+
+        pl.branch_id,
+
+        pl.client_id,
+
+        pl.total_packages,
+
+        pl.packed_by,
+
+        pl.remarks,
+
+        pl.status,
+
+        pl.approval_state,
+
+        pl.decision_user_id,
+
+        pl.decision_at,
+
+        pl.decision_reason,
+
+        pl.print_dc_number,
+
+        pl.print_dc_date,
+
+        pl.created_at,
+
+        pl.updated_at,
+
+
+        -- SALES ORDER DETAILS
+
+        so.so_number,
+
+        so.status AS sales_order_status,
+
+        so.customer_po_number,
+
+        so.total_amount AS sales_order_amount,
+
+        so.quotation_id,
+
+
+        -- CUSTOMER DETAILS
+
+        c.name AS customer_name,
+
+        c.client_code,
+
+        c.phone AS customer_phone,
+
+        c.email AS customer_email,
+
+        c.gst_number AS customer_gst,
+
+
+        -- BRANCH DETAILS
+
+        b.name AS branch_name,
+
+        b.code AS branch_code,
+
+
+        -- COMPANY DETAILS
+
+        co.id AS company_id,
+
+        co.company_name,
+
+
+        -- PACKING FORM DETAILS
+
+        COALESCE(
+
+          pl.print_snapshot ->> 'packing_date',
+
+          TO_CHAR(
+
+            pl.created_at AT TIME ZONE 'Asia/Kolkata',
+
+            'YYYY-MM-DD'
+
+          )
+
+        ) AS packing_date,
+
+
+        pl.print_snapshot
+          ->> 'dispatch_type'
+
+          AS dispatch_type,
+
+
+        COALESCE(
+
+          pl.print_snapshot ->> 'payment_terms',
+
+          pl.print_snapshot ->> 'payment',
+
+          so.payment_terms
+
+        ) AS payment_terms,
+
+
+        COALESCE(
+
+          pl.print_snapshot ->> 'reverse_charge',
+
+          pl.print_snapshot ->> 'reverse'
+
+        ) AS reverse_charge,
+
+
+        -- TOTAL PRODUCTS
+
+        (
+
+          SELECT COUNT(*)
+
+          FROM public.v3_packing_list_items pi
+
+          WHERE pi.packing_list_id = pl.id
+
+        ) AS total_products,
+
+
+        -- TOTAL PACKED QUANTITY
+
+        (
+
+          SELECT COALESCE(
+
+            SUM(pi.quantity),
+
+            0
+
+          )
+
+          FROM public.v3_packing_list_items pi
+
+          WHERE pi.packing_list_id = pl.id
+
+        ) AS total_quantity,
+
+
+        -- QUANTITY GROUPED BY UNIT
+
+        (
+
+          SELECT COALESCE(
+
+            jsonb_agg(
+
+              jsonb_build_object(
+
+                'unit', unit_summary.unit,
+
+                'quantity', unit_summary.quantity
+
+              )
+
+              ORDER BY unit_summary.unit
+
+            ),
+
+            '[]'::jsonb
+
+          )
+
+          FROM (
+
+            SELECT
+
+              COALESCE(
+
+                NULLIF(TRIM(pi.unit), ''),
+
+                'Units'
+
+              ) AS unit,
+
+              SUM(pi.quantity)::text AS quantity
+
+            FROM public.v3_packing_list_items pi
+
+            WHERE pi.packing_list_id = pl.id
+
+            GROUP BY
+
+              COALESCE(
+
+                NULLIF(TRIM(pi.unit), ''),
+
+                'Units'
+
+              )
+
+          ) unit_summary
+
+        ) AS quantity_by_unit,
+
+
+        -- APPROVAL STATUS LABEL
+
+        CASE
+
+          WHEN pl.approval_state = 'rejected'
+
+            THEN 'Rejected'
+
+          WHEN pl.status = 'cancelled'
+
+            THEN 'Cancelled'
+
+          WHEN pl.approval_state = 'pending_approval'
+
+            THEN 'Pending Approval'
+
+          WHEN pl.approval_state = 'approved'
+
+            THEN 'Approved'
+
+          ELSE pl.approval_state
+
+        END AS status_label,
+
+
+        -- VIEW PACKING LIST
+
+        (
+
+          pl.print_snapshot IS NOT NULL
+
+        ) AS can_view_pl,
+
+
+        -- DOWNLOAD PACKING LIST
+
+        (
+
+          pl.print_snapshot IS NOT NULL
+
+        ) AS can_download_pl,
+
+
+        -- APPROVAL AVAILABILITY
+
+        (
+
+          pl.approval_state = 'pending_approval'
+
+          AND pl.status = 'packed'
+
+          AND pl.print_snapshot IS NOT NULL
+
+          AND so.status IN (
+
+            'packed',
+
+            'partially_packed',
+
+            'partially_dispatched'
+
+          )
+
+        ) AS approval_available
+
+
+      ${filters}
+
+
+      ORDER BY pl.id DESC
+
+      LIMIT :limit
+
+      OFFSET :offset
+
+      `,
+
+      params
+
+    );
+
+
+    // =====================================================
+    // FRONTEND ACTIONS
+    // =====================================================
+
+    const data = packingLists.map((pl) => ({
+
+      ...pl,
+
+      total_products: Number(
+        pl.total_products
+      ),
+
+      can_approve:
+
+        isSuperAdmin &&
+
+        pl.approval_available,
+
+
+      can_reject:
+
+        isSuperAdmin &&
+
+        pl.approval_available,
+
+
+      view_pl_url:
+
+        pl.can_view_pl
+
+          ? `/sql/v3/sales/pl/${pl.id}/json`
+
+          : null,
+
+
+      download_pl_url:
+
+        pl.can_download_pl
+
+          ? `/sql/v3/sales/pl/${pl.id}/pdf`
+
+          : null,
+
+
+      view_so_url:
+
+        `/sql/v3/sales/sales-orders/${pl.sales_order_id}`,
+
+    }));
+
+
+    // =====================================================
+    // SUCCESS RESPONSE
+    // =====================================================
+
+    return res.status(200).json({
+
+      success: true,
+
+      message:
+        "Packing lists fetched successfully",
+
+      pagination: {
+
+        total,
+
+        page,
+
+        limit,
+
+        totalPages: Math.ceil(total / limit),
+
+        hasNextPage:
+
+          page * limit < total,
+
+        hasPreviousPage:
+
+          page > 1,
+
+      },
+
+      packing_lists: data,
+
+    });
+
+  }
+);
