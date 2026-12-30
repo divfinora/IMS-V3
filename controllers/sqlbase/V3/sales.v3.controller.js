@@ -3914,102 +3914,313 @@ async function v3Snapshot(
 }
 
 
-// =====================================================
-// 9. CREATE PACKING LIST
-// AUTO SEND TO SUPER ADMIN APPROVAL
-// =====================================================
-
 exports.createPackingList = api(
   async (req, res, branch_id) => {
+
+    // =====================================================
+    // HELPER FUNCTIONS
+    // =====================================================
+
+    function field(value, name, max = 500) {
+
+      if (value == null) return null;
+
+      check(
+        typeof value === "string" &&
+        value.length <= max,
+        "Invalid " + name
+      );
+
+      return value.trim() || null;
+
+    }
+
+
+    function validDate(value) {
+
+      if (value == null) return null;
+
+      check(
+        typeof value === "string" &&
+        /^[1-9]\d{3}-\d{2}-\d{2}$/.test(value) &&
+        Number.isFinite(Date.parse(value)) &&
+        new Date(value)
+          .toISOString()
+          .slice(0, 10) === value,
+
+        "Invalid packing_date. Use YYYY-MM-DD"
+      );
+
+      return value;
+
+    }
+
+
+    // =====================================================
+    // STORE VALIDATION
+    // =====================================================
+
+    check(
+      branch_id,
+      "Store account required",
+      403
+    );
 
     branch_id = id(branch_id);
 
     const sales_order_id = id(req.params.id);
 
-    const {
+    const body = req.body || {};
 
-      items,
-
-      request_id,
-
-      total_packages = 1,
-
-      remarks,
-
-      print_fields = {},
-
-    } = req.body || {};
+    const print_fields = body.print_fields ?? {};
 
 
     check(
-
-      typeof request_id === "string" &&
-      request_id.trim() &&
-      request_id.length <= 100,
-
-      "Valid request_id required"
-
+      typeof print_fields === "object" &&
+      !Array.isArray(print_fields),
+      "Invalid print_fields"
     );
 
 
-    check(
+    // =====================================================
+    // REQUEST ID
+    // =====================================================
 
-      Array.isArray(items) &&
-      items.length > 0 &&
-      items.length <= 500,
+    const request_id = field(
+      body.request_id,
+      "request_id",
+      100
+    );
+
+    check(
+      request_id,
+      "Valid request_id required"
+    );
+
+
+    // =====================================================
+    // TOTAL PACKAGES
+    // =====================================================
+
+    const total_packages = id(
+      body.total_packages ?? 1
+    );
+
+
+    // =====================================================
+    // COMMON REMARKS
+    // =====================================================
+
+    const remarks = field(
+      body.remarks,
+      "remarks"
+    );
+
+
+    // =====================================================
+    // PACKING DATE
+    // =====================================================
+
+    const packing_date = validDate(
+      body.packing_date ??
+      print_fields.packing_date
+    );
+
+
+    // =====================================================
+    // PAYMENT TERMS
+    // =====================================================
+
+    const payment_terms = field(
+      body.payment_terms ??
+      print_fields.payment_terms,
+      "payment_terms"
+    );
+
+
+    // =====================================================
+    // DISPATCH TYPE
+    // =====================================================
+
+    const mode = field(
+      body.dispatch_type ??
+      print_fields.dispatch_type,
+      "dispatch_type",
+      40
+    )
+      ?.toLowerCase()
+      .replace(/[_ ]+dispatch$/, "");
+
+
+    const dispatch_type =
+      mode === "partial"
+        ? "Partial Dispatch"
+        : mode === "full"
+          ? "Full Dispatch"
+          : mode ?? null;
+
+
+    check(
+      dispatch_type === null ||
+      [
+        "Partial Dispatch",
+        "Full Dispatch"
+      ].includes(dispatch_type),
+
+      "Invalid dispatch_type"
+    );
+
+
+    // =====================================================
+    // REVERSE CHARGE
+    // =====================================================
+
+    const rawReverse =
+      body.reverse_charge ??
+      print_fields.reverse_charge ??
+      print_fields.reverse ??
+      null;
+
+
+    const reverse =
+      rawReverse === ""
+        ? null
+        : rawReverse;
+
+
+    check(
+      reverse === null ||
+      [
+        "Yes",
+        "No",
+        true,
+        false
+      ].includes(reverse),
+
+      "Invalid reverse_charge"
+    );
+
+
+    const reverse_charge =
+      typeof reverse === "boolean"
+        ? (reverse ? "Yes" : "No")
+        : reverse;
+
+
+    // =====================================================
+    // VALIDATE PACKING ITEMS
+    // =====================================================
+
+    check(
+      Array.isArray(body.items) &&
+      body.items.length > 0 &&
+      body.items.length <= 500,
 
       "Packing items required"
-
     );
 
 
     check(
-      remarks == null ||
-      (
-        typeof remarks === "string" &&
-        remarks.length <= 500
+      body.items.every(
+        (item) =>
+          item &&
+          typeof item === "object" &&
+          !Array.isArray(item)
       ),
 
-      "Invalid remarks"
+      "Invalid packing item"
     );
 
 
-    const packageCount = id(total_packages);
+    const items = body.items.map(
+      (item) => ({
 
+        stock_id: id(item.stock_id),
 
-    const stockIds = items.map(
-      (item) => id(item?.stock_id)
+        line_id:
+          item.sales_order_item_id == null
+            ? null
+            : id(item.sales_order_item_id),
+
+        quantity: id(item.quantity),
+
+        remarks: field(
+          item.remarks,
+          "item remarks"
+        ),
+
+        package_number: field(
+          typeof item.package_number === "number"
+            ? String(item.package_number)
+            : item.package_number,
+          "package_number"
+        ),
+
+        batch_no: field(
+          item.batch_no,
+          "batch_no"
+        ),
+
+      })
     );
 
+
+    // =====================================================
+    // PREVENT DUPLICATE STOCK
+    // =====================================================
 
     check(
-
-      new Set(stockIds).size === stockIds.length,
+      new Set(
+        items.map((item) => item.stock_id)
+      ).size === items.length,
 
       "Combine repeated stock entries"
-
     );
 
+
+    // =====================================================
+    // START TRANSACTION
+    // =====================================================
 
     const result = await sequelize.transaction(
       async (transaction) => {
 
         const params = {
 
-          sales_order_id,
-
           branch_id,
 
-          request_id: request_id.trim(),
+          sales_order_id,
+
+          request_id,
 
         };
 
 
-        // LOCK SALES ORDER
+        const query = (sql, values = {}) =>
+          docQuery(
+            sql,
+            {
+              ...params,
+              ...values,
+            },
+            transaction
+          );
 
-        const [order] = await docQuery(
+
+        // =====================================================
+        // LOCK SALES ORDER
+        // =====================================================
+
+        const [order] = await query(
           `
-          SELECT *
+          SELECT
+
+            *,
+
+            TO_CHAR(
+              NOW() AT TIME ZONE 'Asia/Kolkata',
+              'YYYY-MM-DD'
+            ) AS packing_today
 
           FROM public.v3_sales_orders
 
@@ -4018,9 +4229,7 @@ exports.createPackingList = api(
           AND branch_id = :branch_id
 
           FOR UPDATE
-          `,
-          params,
-          transaction
+          `
         );
 
 
@@ -4031,7 +4240,11 @@ exports.createPackingList = api(
         );
 
 
-        const [existing] = await docQuery(
+        // =====================================================
+        // CHECK DUPLICATE REQUEST
+        // =====================================================
+
+        const [existing] = await query(
           `
           SELECT id
 
@@ -4040,9 +4253,7 @@ exports.createPackingList = api(
           WHERE sales_order_id = :sales_order_id
 
           AND request_id = :request_id
-          `,
-          params,
-          transaction
+          `
         );
 
 
@@ -4053,35 +4264,33 @@ exports.createPackingList = api(
         );
 
 
+        // =====================================================
+        // VALIDATE SALES ORDER STATUS
+        // =====================================================
+
         check(
-
           [
-
             "confirmed",
-
             "partially_packed",
-
-            "partially_dispatched",
-
+            "partially_dispatched"
           ].includes(order.status),
 
           "Sales order unavailable for packing",
 
           409
-
         );
 
 
+        // =====================================================
         // GENERATE PACKING LIST NUMBER
+        // =====================================================
 
-        const [sequence] = await docQuery(
+        const [sequence] = await query(
           `
           SELECT nextval(
             'public.v3_packing_seq'
           ) AS number
-          `,
-          {},
-          transaction
+          `
         );
 
 
@@ -4090,9 +4299,11 @@ exports.createPackingList = api(
           String(sequence.number).padStart(4, "0");
 
 
+        // =====================================================
         // CREATE PACKING LIST
+        // =====================================================
 
-        const [packing] = await docQuery(
+        const [packing] = await query(
           `
           INSERT INTO public.v3_packing_lists (
 
@@ -4142,24 +4353,21 @@ exports.createPackingList = api(
 
           )
 
-          RETURNING *
+          RETURNING id
           `,
           {
-
-            ...params,
 
             packing_number,
 
             client_id: order.client_id,
 
-            total_packages: packageCount,
+            total_packages,
 
-            packed_by: req.user.id,
+            packed_by: id(req.user.id),
 
-            remarks: remarks || null,
+            remarks,
 
-          },
-          transaction
+          }
         );
 
 
@@ -4168,16 +4376,13 @@ exports.createPackingList = api(
         const lines = [];
 
 
+        // =====================================================
         // PROCESS PACKING ITEMS
+        // =====================================================
 
         for (const item of items) {
 
-          const stock_id = id(item.stock_id);
-
-          const quantity = id(item.quantity);
-
-
-          const [product] = await docQuery(
+          const products = await query(
             `
             SELECT *
 
@@ -4191,42 +4396,120 @@ exports.createPackingList = api(
             `,
             {
 
-              sales_order_id,
+              stock_id: item.stock_id,
 
-              stock_id,
-
-            },
-            transaction
+            }
           );
 
 
           check(
-            product,
+            products.length > 0,
             "Product not found in sales order",
             404
           );
 
 
-          const remaining = Number(
-            product.pending_packing_quantity
+          const product =
+            item.line_id == null
+              ? products[0]
+              : products.find(
+                  (p) =>
+                    String(p.id) ===
+                    String(item.line_id)
+                );
+
+
+          check(
+            product,
+            "Item does not belong to this sales order and stock",
+            409
           );
 
 
           check(
+            products.length === 1 ||
+            item.line_id != null,
 
-            quantity <= remaining,
+            "Specify sales_order_item_id",
+
+            409
+          );
+
+
+          const values = {
+
+            ...item,
+
+            line_id: product.id,
+
+            packing_list_id: packing.id,
+
+            product_name: product.product_name,
+
+            unit: product.unit ?? null,
+
+            serial_no: product.serial_no ?? null,
+
+            batch_no:
+              item.batch_no ||
+              product.batch_no ||
+              null,
+
+          };
+
+
+          // =====================================================
+          // UPDATE PACKED QUANTITY
+          // =====================================================
+
+          const [updated] = await query(
+            `
+            UPDATE public.v3_sales_order_items
+
+            SET
+
+              packed_quantity =
+                packed_quantity +
+                CAST(:quantity AS NUMERIC),
+
+              updated_at = NOW()
+
+            WHERE id = :line_id
+
+            AND sales_order_id = :sales_order_id
+
+            AND stock_id = :stock_id
+
+            AND pending_packing_quantity >=
+                CAST(:quantity AS NUMERIC)
+
+            RETURNING
+
+              pending_packing_quantity AS balance,
+
+              packed_quantity
+            `,
+            values
+          );
+
+
+          check(
+            updated,
 
             "Only " +
-              remaining +
+              product.pending_packing_quantity +
               " quantity remaining for " +
               product.product_name,
 
             409
-
           );
 
 
-          const [packedItem] = await docQuery(
+          // =====================================================
+          // INSERT PACKING LIST ITEM
+          // =====================================================
+
+          const [packedItem] = await query(
             `
             INSERT INTO public.v3_packing_list_items (
 
@@ -4254,7 +4537,7 @@ exports.createPackingList = api(
 
               :packing_list_id,
 
-              :sales_order_item_id,
+              :line_id,
 
               :stock_id,
 
@@ -4274,70 +4557,59 @@ exports.createPackingList = api(
 
             RETURNING *
             `,
-            {
-
-              packing_list_id: packing.id,
-
-              sales_order_item_id: product.id,
-
-              stock_id,
-
-              product_name: product.product_name,
-
-              package_number:
-                item.package_number || null,
-
-              batch_no:
-                item.batch_no ||
-                product.batch_no ||
-                null,
-
-              serial_no:
-                product.serial_no || null,
-
-              quantity,
-
-              unit: product.unit || null,
-
-            },
-            transaction
+            values
           );
 
 
-          await docQuery(
-            `
-            UPDATE public.v3_sales_order_items
+          // =====================================================
+          // ADD PRODUCT DETAILS AND ITEM REMARKS
+          // =====================================================
 
-            SET
+          const extra = {
 
-              packed_quantity =
-                packed_quantity + :quantity,
+            remarks: item.remarks,
 
-              updated_at = NOW()
+            item_code:
+              product.item_code ??
+              product.product_code ??
+              product.sku ??
+              null,
 
-            WHERE id = :item_id
+            ordered_quantity:
+              product.ordered_quantity ??
+              product.quantity,
 
-            RETURNING id
-            `,
-            {
+            pending_packing_quantity:
+              updated.balance,
 
-              quantity,
-
-              item_id: product.id,
-
-            },
-            transaction
-          );
+          };
 
 
-          packedItems.push(packedItem);
+          packedItems.push({
+
+            ...packedItem,
+
+            ...extra,
+
+          });
 
 
           lines.push({
 
             ...product,
 
-            quantity,
+            ...extra,
+
+            quantity: packedItem.quantity,
+
+            packed_quantity:
+              updated.packed_quantity,
+
+            sales_order_item_id:
+              product.id,
+
+            packing_list_item_id:
+              packedItem.id,
 
             package_number:
               packedItem.package_number,
@@ -4346,14 +4618,81 @@ exports.createPackingList = api(
               packedItem.batch_no,
 
             balance:
-              remaining - quantity,
+              updated.balance,
 
           });
 
         }
 
 
-        // SAVE PRINT SNAPSHOT
+        // =====================================================
+        // CHECK REMAINING PACKING QUANTITY
+        // =====================================================
+
+        const [summary] = await query(
+          `
+          SELECT
+
+            BOOL_OR(
+              pending_packing_quantity > 0
+            ) AS pending,
+
+            BOOL_OR(
+              dispatched_quantity > 0
+            ) AS dispatched
+
+          FROM public.v3_sales_order_items
+
+          WHERE sales_order_id = :sales_order_id
+          `
+        );
+
+
+        // =====================================================
+        // FULL DISPATCH VALIDATION
+        // =====================================================
+
+        check(
+          dispatch_type !== "Full Dispatch" ||
+          !summary.pending,
+
+          "Full Dispatch requires packing all remaining items",
+
+          409
+        );
+
+
+        // =====================================================
+        // PACKING FORM DETAILS
+        // =====================================================
+
+        const meta = {
+
+          packing_date:
+            packing_date ||
+            order.packing_today,
+
+          dispatch_type:
+            dispatch_type ??
+            (
+              summary.pending
+                ? "Partial Dispatch"
+                : "Full Dispatch"
+            ),
+
+          payment_terms:
+            payment_terms ||
+            order.payment_terms ||
+            "",
+
+          reverse_charge,
+
+        };
+
+
+        // =====================================================
+        // GENERATE PRINT SNAPSHOT
+        // =====================================================
 
         const snapshot = await v3Snapshot(
 
@@ -4365,7 +4704,11 @@ exports.createPackingList = api(
 
             ...print_fields,
 
-            remarks: remarks || "",
+            reverse:
+              reverse_charge || "",
+
+            remarks:
+              remarks || "",
 
           },
 
@@ -4374,7 +4717,58 @@ exports.createPackingList = api(
         );
 
 
-        const [updatedPacking] = await docQuery(
+        // =====================================================
+        // SAVE INDIVIDUAL PRODUCT REMARKS
+        // =====================================================
+
+        const savedLines = lines.map(
+          (line, index) => ({
+
+            ...line,
+
+            ...(snapshot.items?.[index] || {}),
+
+            remarks:
+              line.remarks,
+
+            sales_order_item_id:
+              line.sales_order_item_id,
+
+            packing_list_item_id:
+              line.packing_list_item_id,
+
+            balance:
+              line.balance,
+
+          })
+        );
+
+
+        // =====================================================
+        // SAVE SCREEN FIELDS INTO JSONB
+        // =====================================================
+
+        Object.assign(
+          snapshot,
+
+          meta,
+
+          {
+
+            payment:
+              meta.payment_terms,
+
+            reverse:
+              reverse_charge || "",
+
+            items:
+              savedLines,
+
+          }
+        );
+
+
+        const [updatedPacking] = await query(
           `
           UPDATE public.v3_packing_lists
 
@@ -4387,67 +4781,51 @@ exports.createPackingList = api(
 
           WHERE id = :packing_list_id
 
+          AND sales_order_id = :sales_order_id
+
+          AND branch_id = :branch_id
+
           RETURNING *
           `,
           {
 
-            snapshot: JSON.stringify(snapshot),
+            snapshot:
+              JSON.stringify(snapshot),
 
-            packing_list_id: packing.id,
+            packing_list_id:
+              packing.id,
 
-          },
-          transaction
+          }
         );
 
 
-        // CHECK REMAINING PACKING QUANTITY
-
-        const [summary] = await docQuery(
-          `
-          SELECT
-
-            COUNT(*) FILTER (
-
-              WHERE pending_packing_quantity > 0
-
-            ) AS pending_items,
-
-            COUNT(*) FILTER (
-
-              WHERE dispatched_quantity > 0
-
-            ) AS dispatched_items
-
-          FROM public.v3_sales_order_items
-
-          WHERE sales_order_id = :sales_order_id
-          `,
-          params,
-          transaction
-        );
-
+        // =====================================================
+        // AUTOMATIC SALES ORDER STATUS
+        // =====================================================
 
         let status;
 
 
-        if (Number(summary.dispatched_items) > 0) {
+        if (summary.dispatched) {
 
           status = "partially_dispatched";
 
-        } else if (
-          Number(summary.pending_items) === 0
-        ) {
+        } else if (summary.pending) {
 
-          status = "packed";
+          status = "partially_packed";
 
         } else {
 
-          status = "partially_packed";
+          status = "packed";
 
         }
 
 
-        const [updatedOrder] = await docQuery(
+        // =====================================================
+        // UPDATE SALES ORDER
+        // =====================================================
+
+        const [updatedOrder] = await query(
           `
           UPDATE public.v3_sales_orders
 
@@ -4465,18 +4843,28 @@ exports.createPackingList = api(
           `,
           {
 
-            ...params,
-
             status,
 
-          },
-          transaction
+          }
+        );
+
+
+        check(
+          updatedPacking && updatedOrder,
+          "Unable to save packing list",
+          409
         );
 
 
         return {
 
-          packing_list: updatedPacking,
+          packing_list: {
+
+            ...updatedPacking,
+
+            ...meta,
+
+          },
 
           items: packedItems,
 
@@ -4487,6 +4875,10 @@ exports.createPackingList = api(
       }
     );
 
+
+    // =====================================================
+    // SUCCESS RESPONSE
+    // =====================================================
 
     return res.status(201).json({
 
@@ -7181,23 +7573,23 @@ exports.getSalesDocument = api(
       // EXISTING TEMPLATE
       // =================================================
 
-      data = {
+data = {
 
-        ...snapshot,
+  ...snapshot,
 
-        packing_number:
-          packing.packing_number,
+  packing_number:
+    packing.packing_number,
 
-        approval_state:
-          packing.approval_state,
+  approval_state:
+    packing.approval_state,
 
-        dc_number:
-          packing.print_dc_number,
+  dc_number:
+    packing.print_dc_number,
 
-        dc_date:
-          packing.print_dc_date,
+  dc_date:
+    packing.print_dc_date,
 
-      };
+};
 
     }
 
@@ -8826,4 +9218,881 @@ exports.getAllPackingLists = api(
     });
 
   }
+);
+
+
+// =====================================================
+// SALES ORDER - RELATED DOCUMENTS ACCESS
+// =====================================================
+
+async function soTabsOrder(req) {
+
+  const user = req.user;
+
+  const isAdmin = user.role === "super_admin";
+
+  check(
+    isAdmin ||
+    (
+      user.role === "employee" &&
+      user.permissions?.sales === true &&
+      user.branch_id
+    ),
+    "Sales permission required",
+    403
+  );
+
+  const [order] = await docQuery(
+    `
+    SELECT
+
+      so.id,
+      so.so_number,
+      so.status,
+      so.quotation_id,
+      so.client_id,
+      so.branch_id,
+
+      b.name AS branch_name,
+      b.code AS branch_code,
+      b.company_id,
+
+      c.name AS customer_name
+
+    FROM public.v3_sales_orders so
+
+    JOIN public.branches b
+      ON b.id = so.branch_id
+
+    JOIN public.clients c
+      ON c.id = so.client_id
+      AND c.branch_id = so.branch_id
+
+    WHERE so.id = :sales_order_id
+
+    ${isAdmin ? "" : "AND so.branch_id = :branch_id"}
+
+    `,
+    {
+      sales_order_id: id(req.params.id),
+
+      branch_id: isAdmin
+        ? null
+        : id(user.branch_id),
+    }
+  );
+
+  check(
+    order,
+    "Sales order not found",
+    404
+  );
+
+  return order;
+
+}
+
+
+// =====================================================
+// FETCH LINKED INVOICES
+// =====================================================
+
+async function soTabsInvoices(order, invoiceId) {
+
+  const where = {
+
+    branch_id: order.branch_id,
+
+    client_id: order.client_id,
+
+    v3_data: {
+      [Op.ne]: null,
+    },
+
+  };
+
+  if (invoiceId) {
+
+    where.id = invoiceId;
+
+  }
+
+  const hasSalesOrderId = Boolean(
+    Invoice.rawAttributes.sales_order_id
+  );
+
+  const links = [];
+
+  if (hasSalesOrderId) {
+
+    links.push({
+      sales_order_id: order.id,
+    });
+
+  }
+
+  if (order.quotation_id != null) {
+
+    links.push({
+
+      quotation_id: order.quotation_id,
+
+      ...(hasSalesOrderId
+        ? { sales_order_id: null }
+        : {}),
+
+    });
+
+  }
+
+  if (!links.length) {
+
+    return [];
+
+  }
+
+  where[Op.or] = links;
+
+  const invoices = await Invoice.findAll({
+
+    where,
+
+    order: [
+      ["id", "DESC"],
+    ],
+
+    raw: true,
+
+  });
+
+  return invoices.filter((invoice) =>
+
+    invoice.v3_data &&
+
+    (
+      invoice.v3_data.sales_order_id == null ||
+
+      String(invoice.v3_data.sales_order_id) ===
+      String(order.id)
+    )
+
+  );
+
+}
+
+
+// =====================================================
+// GET ALL DOCUMENTS AGAINST SINGLE SALES ORDER
+// PACKING LIST + DELIVERY CHALLAN + INVOICE
+// =====================================================
+
+exports.getSalesOrderDocuments = api(
+
+  async (req, res) => {
+
+    const order = await soTabsOrder(req);
+
+    const query = req.query || {};
+
+    const tab = query.tab || "all";
+
+    check(
+
+      [
+        "all",
+        "pl",
+        "dc",
+        "invoice",
+      ].includes(tab),
+
+      "Invalid tab"
+
+    );
+
+
+    // =====================================================
+    // FILTER VALIDATION
+    // =====================================================
+
+    for (const key of [
+
+      "search",
+      "status",
+      "from_date",
+      "to_date",
+
+    ]) {
+
+      check(
+
+        query[key] == null ||
+        typeof query[key] === "string",
+
+        "Invalid " + key
+
+      );
+
+    }
+
+
+    for (const key of [
+
+      "from_date",
+      "to_date",
+
+    ]) {
+
+      const value = query[key];
+
+      if (!value) continue;
+
+      check(
+
+        /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+
+        Number.isFinite(Date.parse(value)) &&
+
+        new Date(value)
+          .toISOString()
+          .slice(0, 10) === value,
+
+        "Invalid " + key
+
+      );
+
+    }
+
+
+    check(
+
+      !query.from_date ||
+
+      !query.to_date ||
+
+      query.from_date <= query.to_date,
+
+      "Invalid date range"
+
+    );
+
+
+    const search = (
+      query.search || ""
+    ).trim().toLowerCase();
+
+
+    const params = {
+
+      sales_order_id: order.id,
+
+      branch_id: order.branch_id,
+
+      client_id: order.client_id,
+
+    };
+
+
+    // =====================================================
+    // FETCH ALL THREE DOCUMENT TYPES
+    // =====================================================
+
+    const [
+
+      packingRows,
+
+      challanRows,
+
+      invoiceRows,
+
+    ] = await Promise.all([
+
+
+      // =====================================================
+      // 1. PACKING LISTS
+      // =====================================================
+
+      docQuery(
+
+        `
+        SELECT
+
+          pl.id,
+
+          pl.packing_number,
+
+          pl.created_at,
+
+          pl.status,
+
+          pl.approval_state,
+
+          (
+            pl.print_snapshot IS NOT NULL
+          ) AS available,
+
+          (
+            SELECT COALESCE(
+              SUM(pi.quantity),
+              0
+            )
+
+            FROM public.v3_packing_list_items pi
+
+            WHERE pi.packing_list_id = pl.id
+
+          ) AS quantity
+
+        FROM public.v3_packing_lists pl
+
+        WHERE pl.sales_order_id = :sales_order_id
+
+        AND pl.branch_id = :branch_id
+
+        AND pl.client_id = :client_id
+
+        ORDER BY pl.id DESC
+
+        `,
+
+        params
+
+      ),
+
+
+      // =====================================================
+      // 2. DELIVERY CHALLANS
+      // =====================================================
+
+      docQuery(
+
+        `
+        SELECT
+
+          dc.id,
+
+          dc.challan_number,
+
+          dc.challan_date,
+
+          dc.created_at,
+
+          dc.dispatch_date,
+
+          dc.status,
+
+          dc.packing_list_id,
+
+          pl.packing_number,
+
+          (
+
+            pl.approval_state = 'approved'
+
+            AND pl.status <> 'cancelled'
+
+            AND dc.status <> 'cancelled'
+
+            AND pl.print_dc_number = dc.challan_number
+
+            AND pl.print_snapshot IS NOT NULL
+
+          ) AS available,
+
+          (
+
+            SELECT COALESCE(
+
+              SUM(di.quantity),
+
+              0
+
+            )
+
+            FROM public.v3_delivery_challan_items di
+
+            WHERE di.delivery_challan_id = dc.id
+
+          ) AS quantity
+
+        FROM public.v3_delivery_challans dc
+
+        JOIN public.v3_packing_lists pl
+
+          ON pl.id = dc.packing_list_id
+
+          AND pl.sales_order_id = dc.sales_order_id
+
+          AND pl.branch_id = dc.branch_id
+
+          AND pl.client_id = dc.client_id
+
+        WHERE dc.sales_order_id = :sales_order_id
+
+        AND dc.branch_id = :branch_id
+
+        AND dc.client_id = :client_id
+
+        ORDER BY dc.id DESC
+
+        `,
+
+        params
+
+      ),
+
+
+      // =====================================================
+      // 3. INVOICES
+      // =====================================================
+
+      soTabsInvoices(order),
+
+    ]);
+
+
+    // =====================================================
+    // PREPARE DOCUMENT URLS
+    // =====================================================
+
+    const baseUrl = req.baseUrl;
+
+    const documentLinks = (path) => ({
+
+      view_url: path
+        ? `${path}/json`
+        : null,
+
+      pdf_url: path
+        ? `${path}/pdf`
+        : null,
+
+    });
+
+
+    // =====================================================
+    // DATE FORMAT - IST
+    // =====================================================
+
+    const dateFormatter = new Intl.DateTimeFormat(
+
+      "sv-SE",
+
+      {
+        timeZone: "Asia/Kolkata",
+      }
+
+    );
+
+
+    const formatDate = (value) => {
+
+      if (!value) return null;
+
+      if (
+        /^\d{4}-\d{2}-\d{2}$/.test(
+          String(value)
+        )
+      ) {
+
+        return String(value);
+
+      }
+
+      return dateFormatter.format(
+        new Date(value)
+      );
+
+    };
+
+
+    // =====================================================
+    // SEARCH + STATUS + DATE FILTER
+    // =====================================================
+
+    function filterDocuments(kind, rows) {
+
+      if (
+
+        tab !== "all" &&
+
+        tab !== kind
+
+      ) {
+
+        return [];
+
+      }
+
+
+      return rows.filter((row) => {
+
+        if (
+
+          query.status &&
+
+          query.status !== row.status &&
+
+          query.status !== row.approval_state
+
+        ) {
+
+          return false;
+
+        }
+
+
+        if (search) {
+
+          const searchableFields = [
+
+            row.number,
+
+            row.packing_number,
+
+            order.branch_name,
+
+            order.branch_code,
+
+            order.customer_name,
+
+            order.so_number,
+
+          ];
+
+
+          const matched = searchableFields.some(
+
+            (value) =>
+
+              String(value || "")
+                .toLowerCase()
+                .includes(search)
+
+          );
+
+
+          if (!matched) {
+
+            return false;
+
+          }
+
+        }
+
+
+        const documentDate = formatDate(
+
+          kind === "invoice"
+
+            ? row.dispatch_date || row.created_at
+
+            : row.created_at
+
+        );
+
+
+        if (
+
+          query.from_date &&
+
+          (
+            !documentDate ||
+            documentDate < query.from_date
+          )
+
+        ) {
+
+          return false;
+
+        }
+
+
+        if (
+
+          query.to_date &&
+
+          (
+            !documentDate ||
+            documentDate > query.to_date
+          )
+
+        ) {
+
+          return false;
+
+        }
+
+
+        return true;
+
+      });
+
+    }
+
+
+    // =====================================================
+    // PACKING LIST RESPONSE
+    // =====================================================
+
+    const packing_lists = filterDocuments(
+
+      "pl",
+
+      packingRows.map(
+        ({ available, ...pl }) => ({
+
+          ...pl,
+
+          number: pl.packing_number,
+
+          quantity: Number(pl.quantity),
+
+          ...documentLinks(
+
+            available
+
+              ? `${baseUrl}/pl/${pl.id}`
+
+              : null
+
+          ),
+
+        })
+      )
+
+    );
+
+
+    // =====================================================
+    // DELIVERY CHALLAN RESPONSE
+    // =====================================================
+
+    const delivery_challans = filterDocuments(
+
+      "dc",
+
+      challanRows.map(
+        ({ available, ...dc }) => ({
+
+          ...dc,
+
+          number: dc.challan_number,
+
+          dc_number: dc.challan_number,
+
+          quantity: Number(dc.quantity),
+
+          ...documentLinks(
+
+            available
+
+              ? `${baseUrl}/dc/${dc.packing_list_id}`
+
+              : null
+
+          ),
+
+        })
+      )
+
+    );
+
+
+    // =====================================================
+    // INVOICE RESPONSE
+    // =====================================================
+
+    const invoices = filterDocuments(
+
+      "invoice",
+
+      invoiceRows.map((invoice) => {
+
+        const data = invoice.v3_data;
+
+        const deliveryChallanId =
+
+          invoice.delivery_challan_id ??
+
+          data.delivery_challan_id;
+
+
+        const linkedChallan = challanRows.find(
+
+          (dc) =>
+
+            String(dc.id) ===
+            String(deliveryChallanId)
+
+        );
+
+
+        const quantity = Array.isArray(data.items)
+
+          ? data.items.reduce(
+
+              (sum, item) =>
+
+                sum + Number(item.quantity),
+
+              0
+
+            )
+
+          : null;
+
+
+        return {
+
+          id: invoice.id,
+
+          invoice_no: invoice.invoice_no,
+
+          number: invoice.invoice_no,
+
+          status: invoice.status,
+
+          created_at:
+
+            invoice.created_at ??
+
+            invoice.createdAt ??
+
+            invoice.invoice_date ??
+
+            null,
+
+          dispatch_date:
+
+            invoice.dispatch_date ??
+
+            data.dispatch_date ??
+
+            linkedChallan?.dispatch_date ??
+
+            null,
+
+          quantity,
+
+          total_amount: invoice.total_amount,
+
+          ...documentLinks(
+
+            `${baseUrl}/sales-orders/${order.id}/documents/invoices/${invoice.id}`
+
+          ),
+
+        };
+
+      })
+
+    );
+
+
+    // =====================================================
+    // FINAL RESPONSE
+    // =====================================================
+
+    return res.status(200).json({
+
+      success: true,
+
+      sales_order: order,
+
+      counts: {
+
+        packing_lists: packing_lists.length,
+
+        delivery_challans: delivery_challans.length,
+
+        invoices: invoices.length,
+
+      },
+
+      packing_lists,
+
+      delivery_challans,
+
+      invoices,
+
+    });
+
+  }
+
+);
+
+
+// =====================================================
+// SALES ORDER INVOICE VIEW + PDF DOWNLOAD
+// =====================================================
+
+exports.getSalesOrderInvoiceDocument = api(
+
+  async (req, res) => {
+
+    const order = await soTabsOrder(req);
+
+    const format = req.params.format;
+
+
+    check(
+
+      ["json", "pdf"].includes(format),
+
+      "Invalid document",
+
+      404
+
+    );
+
+
+    const [invoice] = await soTabsInvoices(
+
+      order,
+
+      id(req.params.invoiceId)
+
+    );
+
+
+    check(
+
+      invoice,
+
+      "Invoice not found",
+
+      404
+
+    );
+
+
+    if (format === "pdf") {
+
+      const file = await printDoc(
+
+        invoice,
+
+        true
+
+      );
+
+      return res
+
+        .type("application/pdf")
+
+        .send(file);
+
+    }
+
+
+    return res.status(200).json({
+
+      success: true,
+
+      data: invoice,
+
+    });
+
+  }
+
 );
