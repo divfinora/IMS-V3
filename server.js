@@ -1,3 +1,4 @@
+
 require("dotenv").config();
 require("./instrument");
 
@@ -13,12 +14,14 @@ const { connectRedis } = require("./config/redis"); // ✅ REDIS ADD
 const grnRoutes = require(
   "./routes/sql/grnRoutes"
 );
+
 // CORS Policy
 const corsOptions = {
   origin: [
     "http://localhost:3000",
     "http://localhost:5173",
     "https://inventorysystem-opal.vercel.app",
+    "https://ims-super-admin-frontend.vercel.app",
   ],
   methods: ["GET", "POST", "PUT", "DELETE", "PATCH"],
   allowedHeaders: ["Content-Type", "Authorization"],
@@ -49,6 +52,7 @@ app.use("/api/profile", require("./routes/userRoutes"));
 app.use("/sql/v3", require("./routes/sql/V3ROUTE.js"));
 app.use("/api/inventory-in", inventoryInRoutes);
 app.use("/api/grn", grnRoutes);
+
 // SQL base routes
 app.use("/sql", require("./routes/sql/sqlauth"));
 app.use("/sqlstock", require("./routes/sql/stock.sql"));
@@ -67,6 +71,7 @@ app.use(
   require("./routes/sql/batch.routes")
 );
 app.use("/api/rfq", rfqRoutes);
+
 // Sentry error handler
 Sentry.setupExpressErrorHandler(app);
 
