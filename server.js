@@ -1,4 +1,3 @@
-
 require("dotenv").config();
 require("./instrument");
 
@@ -49,7 +48,10 @@ app.use("/api/profile", require("./routes/userRoutes"));
 // ✅ NEW V3 ROUTES
 // =====================================================
 
+app.use("/sql/v3/sales", require("./routes/sql/V3SALES.js"));
+
 app.use("/sql/v3", require("./routes/sql/V3ROUTE.js"));
+
 app.use("/api/inventory-in", inventoryInRoutes);
 app.use("/api/grn", grnRoutes);
 
@@ -92,7 +94,7 @@ process.on("unhandledRejection", (reason) => {
 });
 
 process.on("uncaughtException", (error) => {
-  console.error("Uncaught Exception:", error);
+  console.error("Uncaught Exception", error);
   Sentry.captureException(error);
 });
 
