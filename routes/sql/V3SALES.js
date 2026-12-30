@@ -10,6 +10,10 @@ const sales = require(
   "../../controllers/sqlbase/V3/sales.v3.controller"
 );
 
+const superAdminV3 = require(
+  "../../controllers/sqlbase/V3/SUPER.ADMINV3.JS"
+);
+
 const checkPermission = require(
   "../../middleware/v3.permission"
 );
@@ -26,7 +30,7 @@ console.log(
 
 
 // =====================================================
-// VALIDATE ALL CONTROLLER FUNCTIONS
+// VALIDATE ALL SALES CONTROLLER FUNCTIONS
 // =====================================================
 
 const requiredFunctions = [
@@ -143,6 +147,7 @@ function documentAccess(req, res, next) {
 
   const user = req.user;
 
+
   // SUPER ADMIN ACCESS
 
   if (user?.role === "super_admin") {
@@ -150,6 +155,7 @@ function documentAccess(req, res, next) {
     return next();
 
   }
+
 
   // EMPLOYEE ACCESS
 
@@ -172,6 +178,7 @@ function documentAccess(req, res, next) {
     return next();
 
   }
+
 
   return res.status(403).json({
 
@@ -441,9 +448,8 @@ console.log(
 // =====================================================
 
 
-// SINGLE SALES ORDER ALL RELATED DOCUMENTS
-// PACKING LIST + DELIVERY CHALLAN + INVOICE
-// SEARCH + STATUS + DATE FILTER
+// ALL RELATED PACKING LISTS
+// DELIVERY CHALLANS AND INVOICES
 
 router.get(
 
@@ -476,15 +482,78 @@ console.log(
 
 
 // =====================================================
+// 7. SUPER ADMIN STORE SALES DASHBOARD
+// =====================================================
+
+
+// STORE WISE SALES DASHBOARD
+
+router.get(
+
+  "/admin/stores/:branchId/sales",
+
+  superAdminOnly,
+
+  superAdminV3.adminStoreSales
+
+);
+
+
+// =====================================================
+// SUPER ADMIN SINGLE SALES ORDER DETAILS
+// =====================================================
+
+router.get(
+
+  "/admin/stores/:branchId/sales/orders/:id",
+
+  superAdminOnly,
+
+  superAdminV3.adminStoreSalesOrder
+
+);
+
+
+// =====================================================
+// SUPER ADMIN GLOBAL SALES DASHBOARD
+// ALL COMPANIES + ALL BRANCHES
+// =====================================================
+
+router.get(
+
+  "/admin/sales-dashboard",
+
+  superAdminOnly,
+
+  superAdminV3.getAdminSalesDashboard
+
+);
+
+router.get(
+
+  "/admin/sales-orders/:id/details",
+
+  superAdminOnly,
+
+  superAdminV3.adminStoreSalesOrder
+
+);
+
+console.log(
+  "✅ Super Admin Sales APIs Loaded"
+);
+
+
+// =====================================================
 // REMAINING SALES MODULE PERMISSION
-// SALES EMPLOYEE ACCESS
+// SALES EMPLOYEE ACCESS ONLY
 // =====================================================
 
 router.use(checkPermission("sales"));
 
 
 // =====================================================
-// 7. CUSTOMER MANAGEMENT
+// 8. CUSTOMER MANAGEMENT
 // =====================================================
 
 
@@ -516,7 +585,7 @@ console.log(
 
 
 // =====================================================
-// 8. INVENTORY ITEMS
+// 9. INVENTORY ITEMS
 // =====================================================
 
 
@@ -537,7 +606,7 @@ console.log(
 
 
 // =====================================================
-// 9. QUOTATION MANAGEMENT
+// 10. QUOTATION MANAGEMENT
 // =====================================================
 
 
@@ -603,7 +672,7 @@ console.log(
 
 
 // =====================================================
-// 10. SALES ORDER MANAGEMENT
+// 11. SALES ORDER MANAGEMENT
 // =====================================================
 
 
@@ -646,7 +715,7 @@ console.log(
 
 
 // =====================================================
-// 11. INVOICE MANAGEMENT
+// 12. INVOICE MANAGEMENT
 // =====================================================
 
 
