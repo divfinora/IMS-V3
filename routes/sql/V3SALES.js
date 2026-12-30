@@ -186,7 +186,7 @@ function documentAccess(req, res, next) {
 // =====================================================
 
 router.get(
-  "/sales/dashboard",
+  "/dashboard-user",
   sales.getSalesDashboard
 );
 // GET ALL PENDING PACKING LISTS
