@@ -51,6 +51,10 @@ const requiredFunctions = [
   "getSingleSalesOrder",
   "updateSalesOrderStatus",
 
+  // Sales Order Related Documents
+  "getSalesOrderDocuments",
+  "getSalesOrderInvoiceDocument",
+
   // Packing List
   "createPackingList",
   "getPackingLists",
@@ -139,7 +143,6 @@ function documentAccess(req, res, next) {
 
   const user = req.user;
 
-
   // SUPER ADMIN ACCESS
 
   if (user?.role === "super_admin") {
@@ -147,7 +150,6 @@ function documentAccess(req, res, next) {
     return next();
 
   }
-
 
   // EMPLOYEE ACCESS
 
@@ -171,7 +173,6 @@ function documentAccess(req, res, next) {
 
   }
 
-
   return res.status(403).json({
 
     success: false,
@@ -184,13 +185,26 @@ function documentAccess(req, res, next) {
 
 
 // =====================================================
-// 1. SUPER ADMIN - PACKING LIST APPROVAL
+// 1. SALES DASHBOARD
 // =====================================================
 
 router.get(
+
   "/dashboard-user-sales",
+
   sales.getSalesDashboard
+
 );
+
+
+console.log(
+  "✅ Sales Dashboard Routes Loaded"
+);
+
+
+// =====================================================
+// 2. SUPER ADMIN - PACKING LIST APPROVAL
+// =====================================================
 
 
 // GET ALL PENDING PACKING LISTS
@@ -240,7 +254,7 @@ console.log(
 
 
 // =====================================================
-// 2. DELIVERY CHALLAN MANAGEMENT
+// 3. DELIVERY CHALLAN MANAGEMENT
 // =====================================================
 
 
@@ -263,7 +277,7 @@ console.log(
 
 
 // =====================================================
-// 3. SALES DOCUMENT MANAGEMENT
+// 4. SALES DOCUMENT MANAGEMENT
 // =====================================================
 
 
@@ -336,7 +350,7 @@ console.log(
 
 
 // =====================================================
-// 4. PACKING LIST MANAGEMENT
+// 5. PACKING LIST MANAGEMENT
 // SALES AND INVENTORY EMPLOYEE
 // =====================================================
 
@@ -403,9 +417,7 @@ router.get(
 );
 
 
-// =====================================================
 // GET ALL PACKING LISTS
-// =====================================================
 
 router.get(
 
@@ -424,14 +436,55 @@ console.log(
 
 
 // =====================================================
+// 6. SALES ORDER RELATED DOCUMENT MANAGEMENT
+// SUPER ADMIN + SALES EMPLOYEE
+// =====================================================
+
+
+// SINGLE SALES ORDER ALL RELATED DOCUMENTS
+// PACKING LIST + DELIVERY CHALLAN + INVOICE
+// SEARCH + STATUS + DATE FILTER
+
+router.get(
+
+  "/sales-orders/:id/documents",
+
+  documentAccess,
+
+  sales.getSalesOrderDocuments
+
+);
+
+
+// SALES ORDER WISE INVOICE
+// VIEW DETAILS + PDF DOWNLOAD
+
+router.get(
+
+  "/sales-orders/:id/documents/invoices/:invoiceId/:format",
+
+  documentAccess,
+
+  sales.getSalesOrderInvoiceDocument
+
+);
+
+
+console.log(
+  "✅ Sales Order Related Document Routes Loaded"
+);
+
+
+// =====================================================
 // REMAINING SALES MODULE PERMISSION
+// SALES EMPLOYEE ACCESS
 // =====================================================
 
 router.use(checkPermission("sales"));
 
 
 // =====================================================
-// 5. CUSTOMER MANAGEMENT
+// 7. CUSTOMER MANAGEMENT
 // =====================================================
 
 
@@ -463,7 +516,7 @@ console.log(
 
 
 // =====================================================
-// 6. INVENTORY ITEMS
+// 8. INVENTORY ITEMS
 // =====================================================
 
 
@@ -484,11 +537,11 @@ console.log(
 
 
 // =====================================================
-// 7. QUOTATION MANAGEMENT
+// 9. QUOTATION MANAGEMENT
 // =====================================================
 
 
-// CREATE QUOTATION
+// CREATE QUOTATION OR DIRECT SALES ORDER
 
 router.post(
 
@@ -550,7 +603,7 @@ console.log(
 
 
 // =====================================================
-// 8. SALES ORDER MANAGEMENT
+// 10. SALES ORDER MANAGEMENT
 // =====================================================
 
 
@@ -593,7 +646,7 @@ console.log(
 
 
 // =====================================================
-// 9. INVOICE MANAGEMENT
+// 11. INVOICE MANAGEMENT
 // =====================================================
 
 
