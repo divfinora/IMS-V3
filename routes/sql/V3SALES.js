@@ -35,6 +35,7 @@ const requiredFunctions = [
   "listClients",
   "createClient",
   "getSalesDashboard",
+
   // Inventory
   "items",
 
@@ -53,6 +54,7 @@ const requiredFunctions = [
   // Packing List
   "createPackingList",
   "getPackingLists",
+  "getAllPackingLists",
   "getPendingPackingLists",
   "approvePackingList",
   "rejectPackingList",
@@ -189,6 +191,8 @@ router.get(
   "/dashboard-user-sales",
   sales.getSalesDashboard
 );
+
+
 // GET ALL PENDING PACKING LISTS
 
 router.get(
@@ -395,6 +399,21 @@ router.get(
   },
 
   sales.getPackingLists
+
+);
+
+
+// =====================================================
+// GET ALL PACKING LISTS
+// =====================================================
+
+router.get(
+
+  "/packing-lists",
+
+  documentAccess,
+
+  sales.getAllPackingLists
 
 );
 
