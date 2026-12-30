@@ -213,26 +213,52 @@ exports.getCompanyDashboard = async (req, res) => {
         `);
 
         // =============================================
+        // NEW: TOTAL ITEMS AND TOTAL QUANTITY
+        // SOURCE: INVENTORY_INS
+        // =============================================
+
+        const [inventoryTotals] = await select(
+          SCOPE + `
+            SELECT
+
+              COUNT(*) AS total_items,
+
+              COALESCE(
+                SUM(quantity::numeric) FILTER (
+                  WHERE dashboard_uom = :uom
+                ),
+                0
+              ) AS total_quantity
+
+            FROM in_rows
+          `,
+          { uom }
+        );
+
+        // =============================================
         // 4. STORE WISE INVENTORY DETAILS
         // =============================================
 
-        const [receiptPricing] = await select(SCOPE + `
-          SELECT
-            SUM(taxable_amount)::text
-              AS purchase_receipt_value,
+        const [receiptPricing] = await select(
+          SCOPE + `
+            SELECT
 
-            SUM(total_amount)::text
-              AS receipt_invoice_value,
+              SUM(taxable_amount)::text
+                AS purchase_receipt_value,
 
-            COUNT(taxable_amount)
-              AS priced_receipt_items,
+              SUM(total_amount)::text
+                AS receipt_invoice_value,
 
-            COUNT(*) FILTER (
-              WHERE taxable_amount IS NULL
-            ) AS unpriced_receipt_items
+              COUNT(taxable_amount)
+                AS priced_receipt_items,
 
-          FROM in_rows
-        `);
+              COUNT(*) FILTER (
+                WHERE taxable_amount IS NULL
+              ) AS unpriced_receipt_items
+
+            FROM in_rows
+          `
+        );
 
         const stores = await select(SCOPE + `,
 
@@ -714,24 +740,20 @@ exports.getCompanyDashboard = async (req, res) => {
             totalStores: stores.length,
 
             // =========================================
-            // NEW: TOTAL ITEMS
+            // TOTAL ITEMS FROM INVENTORY IN
             // =========================================
 
-            totalItems: totalStockRecords,
+            totalItems: num(
+              inventoryTotals.total_items
+            ),
 
             // =========================================
-            // NEW: TOTAL QUANTITY
+            // TOTAL QUANTITY FROM INVENTORY IN
             // =========================================
 
             totalQuantity: round(
-              stores.reduce(
-                (sum, s) =>
-                  sum + num(s.stock_qty),
-                0
-              )
+              num(inventoryTotals.total_quantity)
             ),
-
-            // NEW: TOTAL QUANTITY UOM
 
             totalQuantityUom: uom,
 
@@ -904,6 +926,12 @@ exports.getCompanyDashboard = async (req, res) => {
 
             stockIn: "inventory_ins",
 
+            totalItems:
+              "inventory_ins (receipt record count)",
+
+            totalQuantity:
+              "inventory_ins.quantity (received quantity by selected UOM)",
+
             stockOut: "stock_movements (OUT)",
 
             purchase:
@@ -926,7 +954,9 @@ exports.getCompanyDashboard = async (req, res) => {
       }
     );
 
+    // =============================================
     // COMPANY NOT FOUND
+    // =============================================
 
     if (!data) {
       return res.status(404).json({
@@ -936,7 +966,9 @@ exports.getCompanyDashboard = async (req, res) => {
       });
     }
 
+    // =============================================
     // SUCCESS RESPONSE
+    // =============================================
 
     return res.status(200).json({
       success: true,
