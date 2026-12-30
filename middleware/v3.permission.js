@@ -2,6 +2,7 @@ const allowedPermissions = [
   "sales",
   "purchase",
   "inventory",
+
 ];
 
 const checkPermission = (permission) => {
