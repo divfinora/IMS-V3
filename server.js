@@ -21,6 +21,7 @@ const corsOptions = {
     "http://localhost:5173",
     "https://inventorysystem-opal.vercel.app",
     "https://ims-super-admin-frontend.vercel.app",
+    "https://imsnewone.vercel.app",
   ],
   methods: ["GET", "POST", "PUT", "DELETE", "PATCH"],
   allowedHeaders: ["Content-Type", "Authorization"],
