@@ -11,7 +11,7 @@ const sales = require(
 );
 
 const superAdminV3 = require(
-  "../../controllers/sqlbase/V3/SUPER.ADMINV3.JS"
+  "../../controllers/sqlbase/V3/SUPER.ADMINV3"
 );
 
 const checkPermission = require(
