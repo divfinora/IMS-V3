@@ -4880,20 +4880,69 @@ exports.createPackingList = api(
     // SUCCESS RESPONSE
     // =====================================================
 
-    return res.status(201).json({
+// =====================================================
+// PACKING LIST SUCCESS RESPONSE
+// =====================================================
 
-      success: true,
+const packingListId = result.packing_list.id;
 
-      message:
-        "Packing list created and sent to Super Admin for approval",
+const baseUrl = "/sql/v3/sales";
 
-      approval_required: true,
 
-      approval_state: "pending_approval",
+return res.status(201).json({
 
-      ...result,
+  success: true,
 
-    });
+  message:
+    "Packing list created and sent to Super Admin for approval",
+
+  approval_required: true,
+
+  approval_state: "pending_approval",
+
+  status_label: "Pending Approval",
+
+  packing_list_id: packingListId,
+
+  packing_number:
+    result.packing_list.packing_number,
+
+  sales_order_id:
+    result.packing_list.sales_order_id,
+
+
+  documents: {
+
+    view_pl_url:
+      `${baseUrl}/pl/${packingListId}/json`,
+
+    preview_pl_url:
+      `${baseUrl}/pl/${packingListId}/html`,
+
+    download_pl_url:
+      `${baseUrl}/pl/${packingListId}/pdf`,
+
+  },
+
+
+  actions: {
+
+    can_view_pl: true,
+
+    can_download_pl: true,
+
+    can_preview_pl: true,
+
+    can_create_dc: false,
+
+    can_create_invoice: false,
+
+  },
+
+
+  ...result,
+
+});
 
   }
 );
@@ -7110,6 +7159,11 @@ async function v3Pdf(html) {
 }
 
 
+// =====================================================
+// GET SALES DOCUMENT
+// SALES ORDER / PACKING LIST / DELIVERY CHALLAN
+// =====================================================
+
 exports.getSalesDocument = api(
   async (req, res, branch_id) => {
 
@@ -7153,7 +7207,9 @@ exports.getSalesDocument = api(
       key: id(req.params.id),
 
       branch: isAdmin
+
         ? null
+
         : id(branch_id),
 
     };
@@ -7164,6 +7220,7 @@ exports.getSalesDocument = api(
 
     // =================================================
     // 1. SALES ORDER DOCUMENT
+    // EXISTING FUNCTIONALITY
     // =================================================
 
     if (kind === "so") {
@@ -7219,6 +7276,7 @@ exports.getSalesDocument = api(
       data.declarations =
         data.declarations.slice(0, 4);
 
+
     } else {
 
 
@@ -7267,13 +7325,15 @@ exports.getSalesDocument = api(
 
       // =================================================
       // 3. DELIVERY CHALLAN
-      // NEW MERXENTA DC TEMPLATE
+      // EXISTING MERXENTA DC TEMPLATE
       // =================================================
 
       if (kind === "dc") {
 
 
-        // CHECK APPROVAL
+        // =================================================
+        // CHECK SUPER ADMIN APPROVAL
+        // =================================================
 
         check(
 
@@ -7290,7 +7350,9 @@ exports.getSalesDocument = api(
         );
 
 
+        // =================================================
         // FETCH DELIVERY CHALLAN
+        // =================================================
 
         const [deliveryChallan] = await docQuery(
           `
@@ -7312,13 +7374,17 @@ exports.getSalesDocument = api(
           `,
           {
 
-            packing_list_id: packing.id,
+            packing_list_id:
+              packing.id,
 
-            branch_id: packing.branch_id,
+            branch_id:
+              packing.branch_id,
 
-            sales_order_id: packing.sales_order_id,
+            sales_order_id:
+              packing.sales_order_id,
 
-            challan_number: packing.print_dc_number,
+            challan_number:
+              packing.print_dc_number,
 
           }
         );
@@ -7335,7 +7401,9 @@ exports.getSalesDocument = api(
         );
 
 
-        // VALIDATE ITEMS
+        // =================================================
+        // VALIDATE DELIVERY CHALLAN ITEMS
+        // =================================================
 
         check(
 
@@ -7350,9 +7418,9 @@ exports.getSalesDocument = api(
         );
 
 
-        // =============================================
+        // =================================================
         // DC JSON RESPONSE
-        // =============================================
+        // =================================================
 
         if (format === "json") {
 
@@ -7382,9 +7450,9 @@ exports.getSalesDocument = api(
         }
 
 
-        // =============================================
+        // =================================================
         // CALL MERXENTA DC PDF UTILITY
-        // =============================================
+        // =================================================
 
         const pdfBuffer = await generateDCPDF({
 
@@ -7392,17 +7460,23 @@ exports.getSalesDocument = api(
 
           branch: {
 
-            company_name: snapshot.company,
+            company_name:
+              snapshot.company,
 
-            address: snapshot.from,
+            address:
+              snapshot.from,
 
-            registered_office: snapshot.office,
+            registered_office:
+              snapshot.office,
 
-            gst_number: snapshot.gstin,
+            gst_number:
+              snapshot.gstin,
 
-            email: snapshot.email,
+            email:
+              snapshot.email,
 
-            cin: snapshot.cin,
+            cin:
+              snapshot.cin,
 
           },
 
@@ -7416,15 +7490,20 @@ exports.getSalesDocument = api(
 
           client: {
 
-            name: snapshot.customer,
+            name:
+              snapshot.customer,
 
-            client_code: snapshot.client_code,
+            client_code:
+              snapshot.client_code,
 
-            gst_number: snapshot.customer_gst,
+            gst_number:
+              snapshot.customer_gst,
 
-            address: snapshot.billing,
+            address:
+              snapshot.billing,
 
-            shipping_address: snapshot.shipping,
+            shipping_address:
+              snapshot.shipping,
 
           },
 
@@ -7433,15 +7512,20 @@ exports.getSalesDocument = api(
 
           salesOrder: {
 
-            so_number: snapshot.so_number,
+            so_number:
+              snapshot.so_number,
 
-            so_date: snapshot.so_date,
+            so_date:
+              snapshot.so_date,
 
-            customer_po_number: snapshot.reference,
+            customer_po_number:
+              snapshot.reference,
 
-            payment_terms: snapshot.payment,
+            payment_terms:
+              snapshot.payment,
 
-            place_of_supply: snapshot.place,
+            place_of_supply:
+              snapshot.place,
 
           },
 
@@ -7455,32 +7539,41 @@ exports.getSalesDocument = api(
 
           details: {
 
-            billingAddress: snapshot.billing,
+            billingAddress:
+              snapshot.billing,
 
-            shippingAddress: snapshot.shipping,
+            shippingAddress:
+              snapshot.shipping,
 
-            billToStateCode: snapshot.bill_state,
+            billToStateCode:
+              snapshot.bill_state,
 
-            shipToStateCode: snapshot.ship_state,
+            shipToStateCode:
+              snapshot.ship_state,
 
-            reverseCharge: snapshot.reverse,
+            reverseCharge:
+              snapshot.reverse,
 
-            otherTerm: snapshot.other,
+            otherTerm:
+              snapshot.other,
 
-            remarks: snapshot.remarks,
+            remarks:
+              snapshot.remarks,
 
-            taxLabel: snapshot.tax_label || "GST",
+            taxLabel:
+              snapshot.tax_label || "GST",
 
-            declarations: snapshot.declarations,
+            declarations:
+              snapshot.declarations,
 
           },
 
         });
 
 
-        // =============================================
+        // =================================================
         // DC HTML PREVIEW
-        // =============================================
+        // =================================================
 
         if (format === "html") {
 
@@ -7541,9 +7634,9 @@ exports.getSalesDocument = api(
         }
 
 
-        // =============================================
+        // =================================================
         // DC PDF RESPONSE
-        // =============================================
+        // =================================================
 
         res.setHeader(
 
@@ -7570,32 +7663,357 @@ exports.getSalesDocument = api(
 
       // =================================================
       // 4. PACKING LIST DOCUMENT
-      // EXISTING TEMPLATE
+      // NEW MERXENTA PDFKIT TEMPLATE
+      // APPROVAL NOT REQUIRED TO VIEW PL
       // =================================================
 
-data = {
+      if (kind === "pl") {
 
-  ...snapshot,
 
-  packing_number:
-    packing.packing_number,
+        // =================================================
+        // PACKING LIST STATUS LABEL
+        // =================================================
 
-  approval_state:
-    packing.approval_state,
+        const statusLabel =
 
-  dc_number:
-    packing.print_dc_number,
+          packing.approval_state === "rejected"
 
-  dc_date:
-    packing.print_dc_date,
+            ? "Rejected"
 
-};
+            : packing.status === "cancelled"
+
+              ? "Cancelled"
+
+              : packing.approval_state === "approved"
+
+                ? "Approved"
+
+                : packing.approval_state === "pending_approval"
+
+                  ? "Pending Approval"
+
+                  : packing.approval_state;
+
+
+        // =================================================
+        // SINGLE PACKING LIST JSON RESPONSE
+        // =================================================
+
+        if (format === "json") {
+
+          return res.status(200).json({
+
+            ...snapshot,
+
+            success: true,
+
+            message:
+              "Packing list fetched successfully",
+
+
+            // PACKING LIST DETAILS
+
+            id:
+              packing.id,
+
+            packing_list_id:
+              packing.id,
+
+            packing_number:
+              packing.packing_number,
+
+            sales_order_id:
+              packing.sales_order_id,
+
+            so_number:
+              snapshot.so_number,
+
+            branch_id:
+              packing.branch_id,
+
+            client_id:
+              packing.client_id,
+
+            total_packages:
+              packing.total_packages,
+
+            packed_by:
+              packing.packed_by,
+
+
+            // COMPANY DETAILS
+
+            company_name:
+              snapshot.company,
+
+            company_address:
+              snapshot.office,
+
+            company_gst:
+              snapshot.gstin,
+
+            company_email:
+              snapshot.email,
+
+
+            // CUSTOMER DETAILS
+
+            customer_name:
+              snapshot.customer,
+
+            client_code:
+              snapshot.client_code,
+
+            customer_gst:
+              snapshot.customer_gst,
+
+            billing_address:
+              snapshot.billing,
+
+            shipping_address:
+              snapshot.shipping,
+
+
+            // PACKING FORM DETAILS
+
+            packing_date:
+
+              snapshot.packing_date ||
+
+              packing.created_at,
+
+            dispatch_type:
+
+              snapshot.dispatch_type ||
+
+              null,
+
+            payment_terms:
+
+              snapshot.payment_terms ??
+
+              snapshot.payment ??
+
+              null,
+
+            reverse_charge:
+
+              snapshot.reverse_charge ??
+
+              snapshot.reverse ??
+
+              null,
+
+
+            // APPROVAL DETAILS
+
+            status:
+              packing.status,
+
+            approval_state:
+              packing.approval_state,
+
+            status_label:
+              statusLabel,
+
+            decision_user_id:
+              packing.decision_user_id,
+
+            decision_at:
+              packing.decision_at,
+
+            decision_reason:
+              packing.decision_reason,
+
+
+            // DELIVERY CHALLAN DETAILS
+
+            dc_number:
+              packing.print_dc_number,
+
+            dc_date:
+              packing.print_dc_date,
+
+
+            // ADDITIONAL DETAILS
+
+            remarks:
+
+              packing.remarks ??
+
+              snapshot.remarks ??
+
+              null,
+
+            created_at:
+              packing.created_at,
+
+            updated_at:
+              packing.updated_at,
+
+
+            // PRODUCT DETAILS
+
+            total_products:
+
+              Array.isArray(snapshot.items)
+
+                ? snapshot.items.length
+
+                : 0,
+
+            items:
+
+              Array.isArray(snapshot.items)
+
+                ? snapshot.items
+
+                : [],
+
+
+            // DOCUMENT URLS
+
+            documents: {
+
+              view_pl_url:
+
+                `/sql/v3/sales/pl/${packing.id}/json`,
+
+              preview_pl_url:
+
+                `/sql/v3/sales/pl/${packing.id}/html`,
+
+              download_pl_url:
+
+                `/sql/v3/sales/pl/${packing.id}/pdf`,
+
+            },
+
+          });
+
+        }
+
+
+        // =================================================
+        // VALIDATE PACKING LIST ITEMS
+        // =================================================
+
+        check(
+
+          Array.isArray(snapshot.items) &&
+
+          snapshot.items.length > 0,
+
+          "Packing list items unavailable",
+
+          409
+
+        );
+
+
+        // =================================================
+        // FETCH COMPANY LOGO
+        // =================================================
+
+        const plLogo = await v3Logo(
+
+          snapshot.logo
+
+        );
+
+
+        // =================================================
+        // GENERATE PACKING LIST USING PDFKIT
+        // =================================================
+
+        const plDocument = await generatePLPDF({
+
+          packing,
+
+          snapshot,
+
+          logo: plLogo,
+
+          format,
+
+        });
+
+
+        // =================================================
+        // PACKING LIST HTML PREVIEW
+        // =================================================
+
+        if (format === "html") {
+
+          return res
+
+            .status(200)
+
+            .type("html")
+
+            .send(plDocument);
+
+        }
+
+
+        // =================================================
+        // VALIDATE PDF BUFFER
+        // =================================================
+
+        check(
+
+          Buffer.isBuffer(plDocument) &&
+
+          plDocument.length > 0,
+
+          "Packing list PDF generation failed",
+
+          500
+
+        );
+
+
+        // =================================================
+        // PACKING LIST PDF RESPONSE
+        // =================================================
+
+        res.setHeader(
+
+          "Content-Type",
+
+          "application/pdf"
+
+        );
+
+
+        res.setHeader(
+
+          "Content-Disposition",
+
+          `inline; filename="PL-${packing.id}.pdf"`
+
+        );
+
+
+        res.setHeader(
+
+          "Content-Length",
+
+          plDocument.length
+
+        );
+
+
+        return res.status(200).send(plDocument);
+
+      }
 
     }
 
 
     // =================================================
-    // 5. SALES ORDER AND PACKING LIST JSON
+    // 5. SALES ORDER JSON RESPONSE
+    // EXISTING FUNCTIONALITY
     // =================================================
 
     if (format === "json") {
@@ -7606,7 +8024,7 @@ data = {
 
 
     // =================================================
-    // 6. EXISTING SO AND PL TEMPLATE
+    // 6. EXISTING SALES ORDER TEMPLATE
     // =================================================
 
     const logo = await v3Logo(data.logo);
@@ -7624,7 +8042,7 @@ data = {
 
 
     // =================================================
-    // 7. SO AND PL HTML PREVIEW
+    // 7. SALES ORDER HTML PREVIEW
     // =================================================
 
     if (format === "html") {
@@ -7635,7 +8053,7 @@ data = {
 
 
     // =================================================
-    // 8. SO AND PL PDF RESPONSE
+    // 8. SALES ORDER PDF RESPONSE
     // =================================================
 
     const pdf = await v3Pdf(html);
@@ -7658,7 +8076,6 @@ data = {
 
   }
 );
-
 
 // =====================================================
 // 16. CONVERT QUOTATION TO INVOICE
