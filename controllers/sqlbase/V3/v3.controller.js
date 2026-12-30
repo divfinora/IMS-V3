@@ -1192,105 +1192,127 @@ exports.getEmployee = wrap(async (req, res) => {
 
 // Update Employee Details
 exports.updateEmployee = wrap(async (req, res) => {
+  check(
+    req.user?.role === "super_admin" &&
+      req.user.is_active !== false,
+    "Super Admin only",
+    403
+  );
+
   const body = req.body;
 
-  const personal = [
-    "date_of_birth",
-    "pan_number",
-    "aadhaar_last4",
-  ];
+  check(
+    body &&
+      typeof body === "object" &&
+      !Array.isArray(body),
+    "Invalid request body"
+  );
 
   const allowed = [
-    "name",
-    "email",
     "phone",
-    "address",
-    "department",
-    "designation",
-    "joining_date",
+    "password",
+    "permissions",
     "is_active",
-    ...personal,
   ];
 
   const fields = Object.keys(body);
 
   check(
     fields.length &&
-    fields.every((key) => allowed.includes(key)),
+      fields.every((key) => allowed.includes(key)),
     "Invalid fields"
   );
+
+  check(
+    !fields.includes("is_active") ||
+      fields.length === 1,
+    "Account status must be updated separately"
+  );
+
+  const changes = {
+    updated_by: req.user.id,
+  };
+
+  // UPDATE PHONE
+
+  if (fields.includes("phone")) {
+    check(
+      body.phone === null ||
+        typeof body.phone === "string",
+      "Invalid phone number"
+    );
+
+    const phone = body.phone?.trim() || null;
+
+    check(
+      phone === null || phone.length <= 20,
+      "Phone number is too long"
+    );
+
+    changes.phone = phone;
+  }
+
+  // UPDATE PERMISSIONS
+
+  if (fields.includes("permissions")) {
+    const permission = permissions(body.permissions);
+
+    check(
+      Object.keys(permission).length > 0,
+      "No permissions supplied"
+    );
+
+    Object.assign(changes, permission);
+  }
+
+  // UPDATE PASSWORD
+
+  if (fields.includes("password")) {
+    check(
+      typeof body.password === "string" &&
+        body.password.trim().length > 0 &&
+        Array.from(body.password).length >= 12 &&
+        Buffer.byteLength(body.password, "utf8") <= 72,
+      "Password needs 12+ characters, max 72 bytes"
+    );
+
+    changes.password = body.password;
+  }
+
+  // UPDATE ACCOUNT STATUS
+
+  if (fields.includes("is_active")) {
+    check(
+      typeof body.is_active === "boolean",
+      "Use true or false for account status"
+    );
+
+    changes.is_active = body.is_active;
+  }
 
   const roleId = await employeeRole();
 
   const result = await User.sequelize.transaction(
     async (transaction) => {
-
       const user = await findEmployee(
         req,
         transaction,
         roleId
       );
 
-      const changes = {
-        updated_by: req.user.id,
+      if (fields.includes("password")) {
+        changes.password_changed_at = new Date();
+      }
+
+      await user.update(changes, {
+        transaction,
+        hooks: true,
+      });
+
+      return {
+        ...employee(user),
+        phone: user.phone,
       };
-
-      const updates = {};
-
-      for (const key of fields) {
-        const value = body[key];
-
-        if (key === "is_active") {
-          check(
-            typeof value === "boolean",
-            "Use true or false"
-          );
-
-          changes[key] = value;
-          continue;
-        }
-
-        check(
-          value === null || typeof value === "string",
-          "Invalid " + key
-        );
-
-        if (key === "joining_date" && value !== null) {
-          check(
-            /^\d{4}-\d{2}-\d{2}$/.test(value) &&
-            Number.isFinite(Date.parse(value)) &&
-            new Date(value).toISOString().slice(0, 10) === value,
-            "Invalid joining date"
-          );
-        }
-
-        if (personal.includes(key)) {
-          updates[key] = value;
-
-        } else if (key === "email") {
-          changes.email = text(value).toLowerCase();
-
-        } else if (key === "name") {
-          changes.name = text(value);
-
-        } else {
-          changes[key] = value;
-        }
-      }
-
-      if (Object.keys(updates).length) {
-        changes.employee_private = privateDetails(
-          {
-            ...readPrivate(user),
-            ...updates,
-          },
-          user.employee_code
-        );
-      }
-
-      await user.update(changes, { transaction });
-
-      return employee(user);
     }
   );
 
