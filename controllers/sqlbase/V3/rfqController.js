@@ -1,3 +1,4 @@
+
 const {
   RFQ,
   GRN,
@@ -287,7 +288,12 @@ const getAllowedFields = (body) => {
 
     data[field] =
       typeof value === "string"
-        ? value.trim()
+        ? (
+            field === "requiredBy" &&
+            !value.trim()
+              ? null
+              : value.trim()
+          )
         : value;
   }
 
@@ -299,16 +305,6 @@ const getAllowedFields = (body) => {
 // =====================================================
 
 const validateRFQData = (data) => {
-  if (
-    typeof data.companyName !== "string" ||
-    !data.companyName.trim()
-  ) {
-    throw apiError(
-      400,
-      "Company name is required"
-    );
-  }
-
   if (!isValidDate(data.rfqDate)) {
     throw apiError(
       400,
@@ -316,28 +312,28 @@ const validateRFQData = (data) => {
     );
   }
 
-  if (!isValidDate(data.requiredBy)) {
-    throw apiError(
-      400,
-      "Valid required by date is required"
-    );
-  }
-
-  if (data.requiredBy < data.rfqDate) {
-    throw apiError(
-      400,
-      "Required by date cannot be before RFQ date"
-    );
-  }
+  // Company Name is optional
+  // Delivery Address is optional
+  // Required By Date is optional
 
   if (
-    typeof data.deliveryAddress !== "string" ||
-    !data.deliveryAddress.trim()
+    data.requiredBy !== undefined &&
+    data.requiredBy !== null &&
+    data.requiredBy !== ""
   ) {
-    throw apiError(
-      400,
-      "Delivery address is required"
-    );
+    if (!isValidDate(data.requiredBy)) {
+      throw apiError(
+        400,
+        "Valid required by date is required"
+      );
+    }
+
+    if (data.requiredBy < data.rfqDate) {
+      throw apiError(
+        400,
+        "Required by date cannot be before RFQ date"
+      );
+    }
   }
 
   if (
