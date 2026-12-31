@@ -450,7 +450,6 @@ async function generateGSTInvoicePDF({
       const headers = [
         "S. No",
         "Brand",
-        "Family",
         "HSN No",
         "Code",
         "Material Description",
@@ -464,10 +463,9 @@ async function generateGSTInvoicePDF({
       const ratios = [
         40,
         65,
-        49,
         57,
         65,
-        111,
+        160,
         24,
         42,
         53,
@@ -1334,62 +1332,25 @@ async function generateGSTInvoicePDF({
         );
 
         const discount = first(
-          item.discount_percent,
-          product.discount_percent
+          item.discount_percent, product.discount_percent,
+          item.discount_display, product.discount_display, 0
         );
-
+        const pct = Number(String(discount).trim().replace(/%$/, ""));
+        if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
+          throw new Error("Invalid invoice discount");
+        }
         return [
           index + 1,
-
-          first(
-            item.brand,
-            product.brand
-          ),
-
-          first(
-            item.family,
-            product.family
-          ),
-
-          first(
-            item.hsn,
-            item.hsn_code,
-            product.hsn,
-            product.hsn_code
-          ),
-
-          first(
-            item.code,
-            item.product_code,
-            product.code,
-            product.product_code,
-            product.sku
-          ),
-
-          first(
-            item.product_name,
-            product.product_name,
-            product.name
-          ),
-
+          first(item.brand, product.brand),
+          first(item.hsn, item.hsn_code, product.hsn, product.hsn_code),
+          first(item.item_code, item.code, item.product_code, item.sku,
+                product.item_code, product.code, product.product_code, product.sku),
+          first(item.item_description, item.product_name, product.item_description,
+                product.product_name, product.name),
           text(item.quantity),
-
-          first(
-            item.unit,
-            item.uom,
-            product.unit,
-            product.uom
-          ),
-
+          first(item.unit, item.uom, product.unit, product.uom),
           money(item.unit_price),
-
-          hasValue(discount)
-            ? text(discount) + "%"
-            : first(
-                item.discount_display,
-                product.discount_display
-              ),
-
+          pct + "%",
           money(item.subtotal),
         ];
       }
@@ -1404,10 +1365,9 @@ async function generateGSTInvoicePDF({
             2,
             3,
             4,
-            5,
           ].includes(index)
             ? "left"
-            : [8, 9, 10].includes(index)
+            : [7, 8, 9].includes(index)
               ? "right"
               : "center",
         };
@@ -1470,12 +1430,12 @@ async function generateGSTInvoicePDF({
           [
             [
               text(totalQty),
-              widths[6],
+              widths[5],
               { bold: true },
             ],
             [
               formatPaise(subtotalPaise),
-              widths[10],
+              widths[9],
               options,
             ],
           ],
@@ -1486,7 +1446,7 @@ async function generateGSTInvoicePDF({
           "Total",
           X,
           y,
-          edges[6] - X,
+          edges[5] - X,
           height,
           {
             bold: true,
@@ -1496,9 +1456,9 @@ async function generateGSTInvoicePDF({
 
         cell(
           text(totalQty),
-          edges[6],
+          edges[5],
           y,
-          widths[6],
+          widths[5],
           height,
           {
             bold: true,
@@ -1508,17 +1468,17 @@ async function generateGSTInvoicePDF({
 
         cell(
           "",
-          edges[7],
+          edges[6],
           y,
-          edges[10] - edges[7],
+          edges[9] - edges[6],
           height
         );
 
         cell(
           formatPaise(subtotalPaise),
-          edges[10],
+          edges[9],
           y,
-          widths[10],
+          widths[9],
           height,
           options
         );
@@ -1720,12 +1680,12 @@ async function generateGSTInvoicePDF({
           [
             [
               text(totalQty),
-              widths[6],
+              widths[5],
               { bold: true },
             ],
             [
               formatPaise(subtotalPaise),
-              widths[10],
+              widths[9],
               { bold: true },
             ],
           ],
