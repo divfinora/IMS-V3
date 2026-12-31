@@ -1,69 +1,41 @@
-const {
-  QueryTypes,
-  Transaction,
-} = require("sequelize");
+const { QueryTypes, Transaction } = require("sequelize");
 
-const {
-  sequelize,
-} = require("../../../model/SQL_Model");
+const { sequelize } = require("../../../model/SQL_Model");
 
 // =====================================================
-// STORE WISE DATA SCOPE
+// STORE WISE DATA SCOPING
 // =====================================================
 
 const SCOPE = `
 WITH stock_rows AS (
-
   SELECT
     s.*,
-
-    NULLIF(
-      UPPER(TRIM(s.unit)), ''
-    ) AS dashboard_uom
-
+    NULLIF(UPPER(TRIM(s.unit)), '') AS dashboard_uom
   FROM public.stocks s
-
   WHERE s.branch_id = :branchId
 ),
 
 receipt_rows AS (
-
   SELECT
     i.*,
-
-    NULLIF(
-      UPPER(TRIM(i.uom)), ''
-    ) AS dashboard_uom
-
+    NULLIF(UPPER(TRIM(i.uom)), '') AS dashboard_uom
   FROM public.inventory_ins i
-
   WHERE i.company_id = :companyIdText
-
     AND i.branch_id = :branchIdText
 ),
 
 movement_rows AS (
-
   SELECT
-
     m.*,
-
-    NULLIF(
-      UPPER(TRIM(s.unit)), ''
-    ) AS dashboard_uom
+    NULLIF(UPPER(TRIM(s.unit)), '') AS dashboard_uom
 
   FROM public.stock_movements m
 
   LEFT JOIN public.stocks s
-
     ON s.id = m.stock_id
 
     AND s.branch_id IN (
-
-      SELECT id
-
-      FROM public.branches
-
+      SELECT id FROM public.branches
       WHERE company_id = :companyId
     )
 
@@ -72,7 +44,7 @@ movement_rows AS (
 `;
 
 // =====================================================
-// HELPER FUNCTIONS
+// COMMON HELPERS
 // =====================================================
 
 const num = (v) => Number(v ?? 0);
@@ -81,7 +53,6 @@ const round = (v, digits = 3) =>
   Number(num(v).toFixed(digits));
 
 function validId(value) {
-
   if (
     !["string", "number"].includes(typeof value) ||
     !/^\d+$/.test(String(value))
@@ -94,177 +65,119 @@ function validId(value) {
   return Number.isInteger(id) &&
     id > 0 &&
     id <= 2147483647
-
     ? id
-
     : null;
 }
 
 // =====================================================
-// GET SINGLE STORE DETAIL OVERVIEW
+// GET PARTICULAR STORE OVERVIEW
 // =====================================================
 
 exports.getStoreDetailOverview = async (req, res) => {
-
   try {
 
-    // ===============================================
     // AUTHENTICATION
-    // ===============================================
 
     if (!req.user) {
-
       return res.status(401).json({
-
         success: false,
-
         message: "Authentication required",
       });
     }
 
-    // ===============================================
     // SUPER ADMIN VALIDATION
-    // ===============================================
 
     if (
       req.user.role !== "super_admin" ||
       req.user.is_active === false
     ) {
-
       return res.status(403).json({
-
         success: false,
-
         message: "Super Admin access required",
       });
     }
 
-    // ===============================================
-    // REQUEST PARAMETERS
-    // ===============================================
+    const companyId = validId(req.params.companyId);
 
-    const companyId = validId(
-      req.params.companyId
-    );
+    const branchId = validId(req.params.branchId);
 
-    const branchId = validId(
-      req.params.branchId
-    );
+    const period = req.query.period ?? "weekly";
 
-    const period =
-      req.query.period ?? "weekly";
+    const requestedUom = req.query.uom;
 
-    const requestedUom =
-      req.query.uom;
-
-    // ===============================================
-    // VALIDATION
-    // ===============================================
+    // REQUEST VALIDATION
 
     if (
       !companyId ||
       !branchId ||
-
       !["weekly", "monthly"].includes(period) ||
-
       (
         requestedUom !== undefined &&
-
         (
           typeof requestedUom !== "string" ||
-
           !requestedUom.trim() ||
-
           requestedUom.trim().length > 100
         )
       )
     ) {
-
       return res.status(400).json({
-
         success: false,
-
         message:
           "Invalid companyId, branchId, period or uom",
       });
     }
 
-    // ===============================================
+    // =================================================
     // DATABASE TRANSACTION
-    // ===============================================
+    // =================================================
 
     const data = await sequelize.transaction(
-
       {
         isolationLevel:
           Transaction.ISOLATION_LEVELS.REPEATABLE_READ,
       },
 
       async (transaction) => {
-
         const params = {
-
           companyId,
-
           branchId,
-
-          companyIdText:
-            String(companyId),
-
-          branchIdText:
-            String(branchId),
+          companyIdText: String(companyId),
+          branchIdText: String(branchId),
         };
 
         const select = (sql, extra = {}) =>
-
           sequelize.query(sql, {
-
             replacements: {
               ...params,
               ...extra,
             },
-
             transaction,
-
             type: QueryTypes.SELECT,
           });
 
-        // ===========================================
-        // 1. STORE AND COMPANY DETAILS
-        // ===========================================
+        // =============================================
+        // 1. COMPANY AND PARTICULAR STORE DETAILS
+        // =============================================
 
         const [store] = await select(`
-
           SELECT
-
             b.id,
-
             b.name,
-
             b.code,
-
             b.location,
-
             b.city,
-
             b.state,
-
             b.type,
-
             b.status,
-
             b.company_id,
 
             c.company_name,
-
             c.company_code,
-
             c.logo
 
           FROM public.branches b
 
           JOIN public.companies c
-
             ON c.id = b.company_id
 
           WHERE b.id = :branchId
@@ -273,27 +186,124 @@ exports.getStoreDetailOverview = async (req, res) => {
         `);
 
         if (!store) {
-
           return null;
         }
 
-        // ===========================================
-        // 2. SUMMARY CARDS
-        // ===========================================
+        // =============================================
+        // 2. TOTAL ITEMS, QUANTITY AND OTHER SUMMARY
+        // =============================================
 
-        const [totals] = await select(
+        const [totals] = await select(SCOPE + `,
 
-          SCOPE + `
+          stock_inventory AS (
+            SELECT
+
+              COALESCE(
+                'code:' ||
+                  NULLIF(UPPER(TRIM(s.item_code)), ''),
+
+                'sku:' ||
+                  NULLIF(UPPER(TRIM(s.sku)), ''),
+
+                'stock:' || s.id::text
+
+              ) AS item_key,
+
+              s.dashboard_uom,
+
+              s.quantity::numeric AS quantity
+
+            FROM stock_rows s
+          ),
+
+          receipt_inventory AS (
+            SELECT
+
+              COALESCE(
+                'code:' ||
+                  NULLIF(
+                    UPPER(TRIM(i.product_code)),
+                    ''
+                  ),
+
+                'receipt:' || i.id::text
+
+              ) AS item_key,
+
+              i.dashboard_uom,
+
+              i.quantity::numeric AS quantity
+
+            FROM receipt_rows i
+
+            WHERE i.grn_id IS NULL
+
+              OR EXISTS (
+                SELECT 1
+
+                FROM public.grns g
+
+                WHERE g.id = i.grn_id
+
+                  AND g.company_id = :companyIdText
+
+                  AND g.branch_id = :branchIdText
+
+                  AND g.approval_status = 'approved'
+
+                  AND g.inventory_posted_at IS NOT NULL
+              )
+          ),
+
+          combined_inventory AS (
+
+            SELECT
+              item_key,
+              dashboard_uom,
+              quantity
+
+            FROM stock_inventory
+
+            UNION ALL
+
+            SELECT
+              i.item_key,
+              i.dashboard_uom,
+              i.quantity
+
+            FROM receipt_inventory i
+
+            WHERE NOT EXISTS (
+              SELECT 1
+
+              FROM stock_inventory s
+
+              WHERE s.item_key = i.item_key
+
+                AND s.dashboard_uom
+                  IS NOT DISTINCT FROM i.dashboard_uom
+            )
+          )
 
           SELECT
 
             (
+              SELECT COUNT(DISTINCT item_key)
+
+              FROM combined_inventory
+
+            ) AS total_items,
+
+            (
+              SELECT COALESCE(SUM(quantity), 0)
+
+              FROM combined_inventory
+
+            ) AS total_quantity,
+
+            (
               SELECT COALESCE(
-
-                SUM(
-                  quantity::numeric * rate::numeric
-                ),
-
+                SUM(quantity::numeric * rate::numeric),
                 0
               )
 
@@ -345,9 +355,8 @@ exports.getStoreDetailOverview = async (req, res) => {
 
               FROM stock_rows
 
-              WHERE quantity > COALESCE(
-                min_stock_level, 0
-              )
+              WHERE quantity >
+                COALESCE(min_stock_level, 0)
 
                 AND quantity > 0
 
@@ -360,9 +369,8 @@ exports.getStoreDetailOverview = async (req, res) => {
 
               WHERE quantity > 0
 
-                AND quantity <= COALESCE(
-                  min_stock_level, 0
-                )
+                AND quantity <=
+                  COALESCE(min_stock_level, 0)
 
             ) AS low_stock,
 
@@ -412,74 +420,48 @@ exports.getStoreDetailOverview = async (req, res) => {
             ) AS unmapped_stock_out
         `);
 
-        // ===========================================
+        // =============================================
         // 3. STOCK STATUS
-        // ===========================================
+        // =============================================
 
         const counts = {
+          inStock: num(totals.in_stock),
 
-          inStock: num(
-            totals.in_stock
-          ),
+          lowStock: num(totals.low_stock),
 
-          lowStock: num(
-            totals.low_stock
-          ),
-
-          outOfStock: num(
-            totals.out_of_stock
-          ),
+          outOfStock: num(totals.out_of_stock),
         };
 
         const totalStockRecords =
-
           counts.inStock +
-
           counts.lowStock +
-
           counts.outOfStock;
 
         const stockStatusData = [
+          ["In Stock", counts.inStock],
 
-          [
-            "In Stock",
-            counts.inStock
-          ],
+          ["Low Stock", counts.lowStock],
 
-          [
-            "Low Stock",
-            counts.lowStock
-          ],
-
-          [
-            "Out of Stock",
-            counts.outOfStock
-          ],
+          ["Out of Stock", counts.outOfStock],
 
         ].map(([label, count]) => ({
-
           label,
 
           count,
 
           percentage: totalStockRecords
-
             ? round(
-                count * 100 / totalStockRecords,
+                (count * 100) / totalStockRecords,
                 2
               )
-
             : 0,
         }));
 
-        // ===========================================
-        // 4. AVAILABLE UNITS
-        // ===========================================
+        // =============================================
+        // 4. UNIT FILTER — GRAPH ONLY
+        // =============================================
 
-        const unitRows = await select(
-
-          SCOPE + `
-
+        const unitRows = await select(SCOPE + `
           SELECT dashboard_uom AS uom
 
           FROM stock_rows
@@ -510,53 +492,30 @@ exports.getStoreDetailOverview = async (req, res) => {
         );
 
         const uom =
-
           requestedUom?.trim().toUpperCase() ||
-
           (
             availableUoms.includes("PCS")
-
               ? "PCS"
-
               : availableUoms[0]
           ) ||
-
           null;
 
-        // ===========================================
-        // 5. WEEKLY OR MONTHLY INVENTORY GRAPH
-        // ===========================================
+        // =============================================
+        // 5. INVENTORY MANAGEMENT GRAPH
+        // =============================================
 
         const bucket =
-
-          period === "weekly"
-
-            ? "week"
-
-            : "month";
+          period === "weekly" ? "week" : "month";
 
         const step =
-
-          period === "weekly"
-
-            ? "1 week"
-
-            : "1 month";
+          period === "weekly" ? "1 week" : "1 month";
 
         const back =
+          period === "weekly" ? 3 : 5;
 
-          period === "weekly"
-
-            ? 3
-
-            : 5;
-
-        const chart = await select(
-
-          SCOPE + `,
+        const chart = await select(SCOPE + `,
 
           calendar AS (
-
             SELECT gs::date AS start_date
 
             FROM generate_series(
@@ -565,7 +524,6 @@ exports.getStoreDetailOverview = async (req, res) => {
                 '${bucket}',
                 timezone('Asia/Kolkata', NOW())
               )
-
               - ${back} * interval '${step}',
 
               date_trunc(
@@ -579,7 +537,6 @@ exports.getStoreDetailOverview = async (req, res) => {
           ),
 
           in_chart AS (
-
             SELECT
 
               date_trunc(
@@ -594,9 +551,7 @@ exports.getStoreDetailOverview = async (req, res) => {
             WHERE dashboard_uom = :uom
 
               AND in_date >= (
-
                 SELECT MIN(start_date)
-
                 FROM calendar
               )
 
@@ -607,36 +562,23 @@ exports.getStoreDetailOverview = async (req, res) => {
           ),
 
           movement_chart AS (
-
             SELECT
 
               date_trunc(
-
                 '${bucket}',
-
-                timezone(
-                  'Asia/Kolkata',
-                  created_at
-                )
-
+                timezone('Asia/Kolkata', created_at)
               )::date AS bucket_date,
 
               SUM(quantity::numeric) FILTER (
-
                 WHERE type = 'OUT'
-
               ) AS stock_out,
 
               SUM(quantity::numeric) FILTER (
-
                 WHERE type = 'SALE'
-
               ) AS sale_quantity,
 
               SUM(quantity::numeric) FILTER (
-
                 WHERE type = 'IN'
-
               ) AS legacy_stock_in
 
             FROM movement_rows
@@ -644,11 +586,9 @@ exports.getStoreDetailOverview = async (req, res) => {
             WHERE dashboard_uom = :uom
 
               AND created_at >= (
-
-                SELECT MIN(start_date)::timestamp
-
+                SELECT
+                  MIN(start_date)::timestamp
                   AT TIME ZONE 'Asia/Kolkata'
-
                 FROM calendar
               )
 
@@ -665,15 +605,10 @@ exports.getStoreDetailOverview = async (req, res) => {
             ) AS start_date,
 
             to_char(
-
               c.start_date
-
               + interval '${step}'
-
               - interval '1 day',
-
               'YYYY-MM-DD'
-
             ) AS end_date,
 
             i.stock_in,
@@ -687,27 +622,22 @@ exports.getStoreDetailOverview = async (req, res) => {
           FROM calendar c
 
           LEFT JOIN in_chart i
-
             ON i.bucket_date = c.start_date
 
           LEFT JOIN movement_chart m
-
             ON m.bucket_date = c.start_date
 
           ORDER BY c.start_date
 
         `, { uom });
 
-        // ===========================================
-        // 6. FINAL RESPONSE
-        // ===========================================
+        // =============================================
+        // 6. FINAL PARTICULAR STORE RESPONSE
+        // =============================================
 
         return {
 
-          // COMPANY DETAILS
-
           company: {
-
             id: store.company_id,
 
             name: store.company_name,
@@ -717,10 +647,7 @@ exports.getStoreDetailOverview = async (req, res) => {
             logo: store.logo,
           },
 
-          // STORE DETAILS
-
           store: {
-
             branchId: store.id,
 
             storeName: store.name,
@@ -738,9 +665,17 @@ exports.getStoreDetailOverview = async (req, res) => {
             status: store.status,
           },
 
-          // INVENTORY VALUE
+          // ===========================================
+          // UPDATED SUMMARY CARDS
+          // ===========================================
 
           summary: {
+
+            totalItems: num(totals.total_items),
+
+            totalQuantity: round(
+              totals.total_quantity
+            ),
 
             inventoryValue: round(
               totals.inventory_value,
@@ -749,8 +684,6 @@ exports.getStoreDetailOverview = async (req, res) => {
 
             currency: "INR",
           },
-
-          // PURCHASE OVERVIEW
 
           purchaseOverview: {
 
@@ -765,8 +698,6 @@ exports.getStoreDetailOverview = async (req, res) => {
             purchaseReturns: null,
           },
 
-          // SALES OVERVIEW
-
           salesOverview: {
 
             pendingSOs: null,
@@ -778,56 +709,36 @@ exports.getStoreDetailOverview = async (req, res) => {
             salesReturns: null,
           },
 
-          // INVENTORY MANAGEMENT BAR GRAPH
-
           inventoryManagement: {
-
             period,
 
             uom,
 
             availableUoms,
 
-            data: chart.map(
-              (row, index) => ({
+            data: chart.map((row, index) => ({
+              label:
+                period === "weekly"
+                  ? "Week " + (index + 1)
+                  : row.start_date.slice(0, 7),
 
-                label:
+              startDate: row.start_date,
 
-                  period === "weekly"
+              endDate: row.end_date,
 
-                    ? `Week ${index + 1}`
+              stockIn: round(row.stock_in),
 
-                    : row.start_date.slice(0, 7),
+              stockOut: round(row.stock_out),
 
-                startDate:
-                  row.start_date,
+              saleQuantity: round(row.sale_quantity),
 
-                endDate:
-                  row.end_date,
-
-                stockIn: round(
-                  row.stock_in
-                ),
-
-                stockOut: round(
-                  row.stock_out
-                ),
-
-                saleQuantity: round(
-                  row.sale_quantity
-                ),
-
-                legacyStockIn: round(
-                  row.legacy_stock_in
-                ),
-              })
-            ),
+              legacyStockIn: round(
+                row.legacy_stock_in
+              ),
+            })),
           },
 
-          // STOCK STATUS DONUT GRAPH
-
           stockStatus: {
-
             totalStockRecords,
 
             ...counts,
@@ -835,14 +746,17 @@ exports.getStoreDetailOverview = async (req, res) => {
             data: stockStatusData,
           },
 
-          // DATA AVAILABILITY
-
           dataAvailability: {
 
             inventoryValueSource: "stocks",
 
-            purchaseReceiptValue:
+            totalItemsSource:
+              "Distinct item codes from stocks and approved or legacy inventory_ins",
 
+            totalQuantitySource:
+              "Numeric sum across all units; matching stock balances take priority over receipts",
+
+            purchaseReceiptValue:
               totals.purchase_receipt_value ?? null,
 
             unpricedReceiptItems: num(
@@ -867,48 +781,33 @@ exports.getStoreDetailOverview = async (req, res) => {
       }
     );
 
-    // ===============================================
     // STORE NOT FOUND
-    // ===============================================
 
     if (!data) {
-
       return res.status(404).json({
-
         success: false,
-
-        message:
-          "Store not found in selected company",
+        message: "Store not found in selected company",
       });
     }
 
-    // ===============================================
     // SUCCESS RESPONSE
-    // ===============================================
 
     return res.status(200).json({
-
       success: true,
-
       message:
         "Store detail overview fetched successfully",
-
       data,
     });
 
   } catch (error) {
 
     console.error(
-
       "Failed to fetch store detail overview:",
-
       error
     );
 
     return res.status(500).json({
-
       success: false,
-
       message:
         "Failed to fetch store detail overview",
     });
