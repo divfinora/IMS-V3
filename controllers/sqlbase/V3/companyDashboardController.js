@@ -14,36 +14,64 @@ WITH company_branches AS (
 ),
 
 stock_rows AS (
-  SELECT s.*,
+  SELECT
+    s.*,
     NULLIF(UPPER(TRIM(s.unit)), '') AS dashboard_uom
+
   FROM public.stocks s
-  JOIN company_branches b ON b.id = s.branch_id
+
+  JOIN company_branches b
+    ON b.id = s.branch_id
 ),
 
 in_rows AS (
-  SELECT i.*,
+  SELECT
+    i.*,
     NULLIF(UPPER(TRIM(i.uom)), '') AS dashboard_uom
+
   FROM public.inventory_ins i
-  JOIN company_branches b ON b.id::text = i.branch_id
+
+  JOIN company_branches b
+    ON b.id::text = i.branch_id
+
   WHERE i.company_id = :companyIdText
 ),
 
 movement_rows AS (
-  SELECT m.*, s.dashboard_uom
+  SELECT
+    m.*,
+    s.dashboard_uom
+
   FROM public.stock_movements m
-  JOIN company_branches b ON b.id = m.branch_id
-  LEFT JOIN stock_rows s ON s.id = m.stock_id
+
+  JOIN company_branches b
+    ON b.id = m.branch_id
+
+  LEFT JOIN stock_rows s
+    ON s.id = m.stock_id
 ),
 
 posted_grns AS (
-  SELECT g.id, g.branch_id
+  SELECT
+    g.id,
+    g.branch_id
+
   FROM public.grns g
-  JOIN company_branches b ON b.id::text = g.branch_id
+
+  JOIN company_branches b
+    ON b.id::text = g.branch_id
+
   WHERE g.company_id = :companyIdText
+
     AND g.approval_status = 'approved'
+
     AND g.inventory_posted_at IS NOT NULL
 )
 `;
+
+// =====================================================
+// COMMON HELPERS
+// =====================================================
 
 const num = (value) => Number(value ?? 0);
 
@@ -56,7 +84,10 @@ const round = (value, places = 3) =>
 
 exports.getCompanyDashboard = async (req, res) => {
   try {
+
+    // =================================================
     // AUTHENTICATION
+    // =================================================
 
     if (!req.user) {
       return res.status(401).json({
@@ -65,7 +96,9 @@ exports.getCompanyDashboard = async (req, res) => {
       });
     }
 
+    // =================================================
     // SUPER ADMIN VALIDATION
+    // =================================================
 
     if (
       req.user.role !== "super_admin" ||
@@ -83,7 +116,9 @@ exports.getCompanyDashboard = async (req, res) => {
 
     const requestedUom = req.query.uom;
 
+    // =================================================
     // COMPANY ID VALIDATION
+    // =================================================
 
     if (
       !/^\d+$/.test(String(req.params.companyId)) ||
@@ -97,7 +132,9 @@ exports.getCompanyDashboard = async (req, res) => {
       });
     }
 
+    // =================================================
     // PERIOD VALIDATION
+    // =================================================
 
     if (!["weekly", "monthly"].includes(period)) {
       return res.status(400).json({
@@ -106,7 +143,9 @@ exports.getCompanyDashboard = async (req, res) => {
       });
     }
 
+    // =================================================
     // UOM VALIDATION
+    // =================================================
 
     if (
       requestedUom !== undefined &&
@@ -161,7 +200,9 @@ exports.getCompanyDashboard = async (req, res) => {
             company_code,
             logo,
             status
+
           FROM public.companies
+
           WHERE id = :companyId
         `);
 
@@ -175,13 +216,17 @@ exports.getCompanyDashboard = async (req, res) => {
 
         const unitRows = await select(SCOPE + `
           SELECT dashboard_uom AS uom
+
           FROM stock_rows
+
           WHERE dashboard_uom IS NOT NULL
 
           UNION
 
           SELECT dashboard_uom AS uom
+
           FROM in_rows
+
           WHERE dashboard_uom IS NOT NULL
 
           ORDER BY uom
@@ -201,64 +246,225 @@ exports.getCompanyDashboard = async (req, res) => {
           null;
 
         // =============================================
-        // 3. PENDING RFQ APPROVALS
+        // 3. COMPANY WIDE TOTAL ITEMS AND QUANTITY
+        // LEGACY STOCK + NEW GRN INVENTORY
+        // =============================================
+
+        const inventoryTotals = await select(SCOPE + `,
+
+          stock_inventory AS (
+            SELECT
+              s.branch_id::text AS branch_id,
+
+              COALESCE(
+                'code:' ||
+                  NULLIF(
+                    UPPER(TRIM(s.item_code)),
+                    ''
+                  ),
+
+                'sku:' ||
+                  NULLIF(
+                    UPPER(TRIM(s.sku)),
+                    ''
+                  ),
+
+                'stock:' || s.id::text
+
+              ) AS item_key,
+
+              s.dashboard_uom,
+
+              s.quantity::numeric AS quantity
+
+            FROM stock_rows s
+          ),
+
+          receipt_inventory AS (
+            SELECT
+              i.branch_id::text AS branch_id,
+
+              COALESCE(
+                'code:' ||
+                  NULLIF(
+                    UPPER(TRIM(i.product_code)),
+                    ''
+                  ),
+
+                'receipt:' || i.id::text
+
+              ) AS item_key,
+
+              i.dashboard_uom,
+
+              i.quantity::numeric AS quantity
+
+            FROM in_rows i
+
+            WHERE i.grn_id IS NULL
+
+              OR EXISTS (
+                SELECT 1
+
+                FROM posted_grns g
+
+                WHERE g.id = i.grn_id
+
+                  AND g.branch_id = i.branch_id
+              )
+          ),
+
+          classified_receipts AS (
+            SELECT
+              i.*,
+
+              EXISTS (
+                SELECT 1
+
+                FROM stock_inventory s
+
+                WHERE s.branch_id = i.branch_id
+
+                  AND s.item_key = i.item_key
+
+                  AND s.dashboard_uom
+                    IS NOT DISTINCT FROM i.dashboard_uom
+
+              ) AS covered_by_stock
+
+            FROM receipt_inventory i
+          ),
+
+          combined_inventory AS (
+
+            SELECT
+              branch_id,
+              item_key,
+              dashboard_uom,
+              quantity
+
+            FROM stock_inventory
+
+            UNION ALL
+
+            SELECT
+              branch_id,
+              item_key,
+              dashboard_uom,
+              quantity
+
+            FROM classified_receipts
+
+            WHERE NOT covered_by_stock
+          )
+
+          SELECT
+
+            dashboard_uom AS uom,
+
+            COALESCE(
+              SUM(quantity),
+              0
+            ) AS quantity,
+
+            (
+              SELECT COUNT(DISTINCT item_key)
+
+              FROM combined_inventory
+
+            ) AS total_items,
+
+            (
+              SELECT COUNT(*)
+
+              FROM classified_receipts
+
+              WHERE covered_by_stock
+
+            ) AS overlapping_receipt_items
+
+          FROM combined_inventory
+
+          GROUP BY dashboard_uom
+
+          ORDER BY dashboard_uom NULLS LAST
+
+        `);
+
+        // TOTAL DISTINCT ITEMS IN COMPANY
+
+        const totalItems = num(
+          inventoryTotals[0]?.total_items
+        );
+
+        // TOTAL QUANTITY — ALL UNITS
+
+        const totalQuantityByUom =
+          inventoryTotals.map((row) => ({
+            uom: row.uom ?? "Unknown UOM",
+
+            quantity: round(
+              num(row.quantity)
+            ),
+          }));
+
+        // TOTAL QUANTITY FOR SELECTED UOM
+
+        const totalQuantity = round(
+          num(
+            inventoryTotals.find(
+              (row) => row.uom === uom
+            )?.quantity
+          )
+        );
+
+        // RECEIPTS WITH MATCHING STOCK RECORDS
+
+        const overlappingReceiptItems = num(
+          inventoryTotals[0]
+            ?.overlapping_receipt_items
+        );
+
+        // =============================================
+        // 4. PENDING RFQ APPROVALS
         // =============================================
 
         const [pending] = await select(`
           SELECT COUNT(*) AS total
+
           FROM public.rfqs
+
           WHERE company_id = :companyIdText
 
-          AND approval_status = 'pending'
+            AND approval_status = 'pending'
         `);
 
         // =============================================
-        // NEW: TOTAL ITEMS AND TOTAL QUANTITY
-        // SOURCE: INVENTORY_INS
+        // 5. RECEIPT PRICING SUMMARY
         // =============================================
 
-        const [inventoryTotals] = await select(
-          SCOPE + `
-            SELECT
+        const [receiptPricing] = await select(SCOPE + `
+          SELECT
 
-              COUNT(*) AS total_items,
+            SUM(taxable_amount)::text
+              AS purchase_receipt_value,
 
-              COALESCE(
-                SUM(quantity::numeric) FILTER (
-                  WHERE dashboard_uom = :uom
-                ),
-                0
-              ) AS total_quantity
+            SUM(total_amount)::text
+              AS receipt_invoice_value,
 
-            FROM in_rows
-          `,
-          { uom }
-        );
+            COUNT(taxable_amount)
+              AS priced_receipt_items,
+
+            COUNT(*) FILTER (
+              WHERE taxable_amount IS NULL
+            ) AS unpriced_receipt_items
+
+          FROM in_rows
+        `);
 
         // =============================================
-        // 4. STORE WISE INVENTORY DETAILS
+        // 6. STORE WISE INVENTORY DETAILS
         // =============================================
-
-        const [receiptPricing] = await select(
-          SCOPE + `
-            SELECT
-
-              SUM(taxable_amount)::text
-                AS purchase_receipt_value,
-
-              SUM(total_amount)::text
-                AS receipt_invoice_value,
-
-              COUNT(taxable_amount)
-                AS priced_receipt_items,
-
-              COUNT(*) FILTER (
-                WHERE taxable_amount IS NULL
-              ) AS unpriced_receipt_items
-
-            FROM in_rows
-          `
-        );
 
         const stores = await select(SCOPE + `,
 
@@ -279,15 +485,22 @@ exports.getCompanyDashboard = async (req, res) => {
 
               COUNT(*) FILTER (
                 WHERE quantity > 0
-                AND quantity <= COALESCE(min_stock_level, 0)
+                AND quantity <= COALESCE(
+                  min_stock_level,
+                  0
+                )
               ) AS low_stock,
 
               COUNT(*) FILTER (
                 WHERE quantity > 0
-                AND quantity > COALESCE(min_stock_level, 0)
+                AND quantity > COALESCE(
+                  min_stock_level,
+                  0
+                )
               ) AS in_stock
 
             FROM stock_rows
+
             GROUP BY branch_id
           ),
 
@@ -312,15 +525,18 @@ exports.getCompanyDashboard = async (req, res) => {
               ) AS unpriced_receipt_items
 
             FROM in_rows
+
             GROUP BY branch_id
           ),
 
           purchase_summary AS (
             SELECT
               branch_id,
+
               COUNT(*) AS purchase
 
             FROM posted_grns
+
             GROUP BY branch_id
           ),
 
@@ -347,6 +563,7 @@ exports.getCompanyDashboard = async (req, res) => {
               ) AS legacy_stock_in
 
             FROM movement_rows
+
             GROUP BY branch_id
           )
 
@@ -369,6 +586,7 @@ exports.getCompanyDashboard = async (req, res) => {
             i.unpriced_receipt_items,
 
             p.purchase,
+
             m.sale,
             m.stock_out,
             m.sale_quantity,
@@ -393,7 +611,7 @@ exports.getCompanyDashboard = async (req, res) => {
         `, { uom });
 
         // =============================================
-        // 5. STOCK STATUS
+        // 7. STOCK STATUS
         // =============================================
 
         const stockStatusCounts = {
@@ -421,11 +639,20 @@ exports.getCompanyDashboard = async (req, res) => {
         );
 
         const stockStatusData = [
-          ["In Stock", stockStatusCounts.inStock],
+          [
+            "In Stock",
+            stockStatusCounts.inStock,
+          ],
 
-          ["Low Stock", stockStatusCounts.lowStock],
+          [
+            "Low Stock",
+            stockStatusCounts.lowStock,
+          ],
 
-          ["Out of Stock", stockStatusCounts.outOfStock],
+          [
+            "Out of Stock",
+            stockStatusCounts.outOfStock,
+          ],
 
         ].map(([label, count]) => ({
           label,
@@ -441,7 +668,7 @@ exports.getCompanyDashboard = async (req, res) => {
         }));
 
         // =============================================
-        // 6. INVENTORY MANAGEMENT GRAPH
+        // 8. INVENTORY MANAGEMENT GRAPH
         // =============================================
 
         const bucket =
@@ -575,7 +802,7 @@ exports.getCompanyDashboard = async (req, res) => {
         `, { uom });
 
         // =============================================
-        // 7. RECENT ACTIVITIES
+        // 9. RECENT ACTIVITIES
         // =============================================
 
         const activities = await select(SCOPE + `,
@@ -587,31 +814,40 @@ exports.getCompanyDashboard = async (req, res) => {
                 e.event_type AS event_id,
 
               e.event_type,
+
               e.title,
+
               r.rfq_number AS description,
+
               r.branch_id,
+
               r.id::text AS reference_id,
+
               e.event_at
 
             FROM public.rfqs r
 
             CROSS JOIN LATERAL (
               VALUES
+
                 (
                   'RFQ_CREATED',
                   'RFQ Created',
                   r.created_at
                 ),
+
                 (
                   'RFQ_APPROVED',
                   'RFQ Approved',
                   r.approved_at
                 ),
+
                 (
                   'RFQ_REJECTED',
                   'RFQ Rejected',
                   r.rejected_at
                 )
+
             ) AS e(event_type, title, event_at)
 
             WHERE r.company_id = :companyIdText
@@ -623,36 +859,46 @@ exports.getCompanyDashboard = async (req, res) => {
                 e.event_type,
 
               e.event_type,
+
               e.title,
+
               g.grn_number,
+
               g.branch_id,
+
               g.id::text,
+
               e.event_at
 
             FROM public.grns g
 
             CROSS JOIN LATERAL (
               VALUES
+
                 (
                   'GRN_CREATED',
                   'GRN Created',
                   g.created_at
                 ),
+
                 (
                   'GRN_APPROVED',
                   'GRN Approved',
                   g.approved_at
                 ),
+
                 (
                   'GRN_REJECTED',
                   'GRN Rejected',
                   g.rejected_at
                 ),
+
                 (
                   'INVENTORY_POSTED',
                   'Inventory Posted',
                   g.inventory_posted_at
                 )
+
             ) AS e(event_type, title, event_at)
 
             WHERE g.company_id = :companyIdText
@@ -675,7 +921,9 @@ exports.getCompanyDashboard = async (req, res) => {
               ),
 
               m.branch_id::text,
+
               m.id::text,
+
               m.created_at
 
             FROM movement_rows m
@@ -704,6 +952,7 @@ exports.getCompanyDashboard = async (req, res) => {
           )
 
           SELECT *
+
           FROM activity_rows
 
           WHERE event_at IS NOT NULL
@@ -711,13 +960,15 @@ exports.getCompanyDashboard = async (req, res) => {
           ORDER BY event_at DESC, event_id DESC
 
           LIMIT 10
+
         `);
 
         // =============================================
-        // 8. FINAL DASHBOARD RESPONSE
+        // 10. FINAL DASHBOARD RESPONSE
         // =============================================
 
         return {
+
           // COMPANY INFORMATION
 
           company: {
@@ -732,30 +983,26 @@ exports.getCompanyDashboard = async (req, res) => {
             status: company.status,
           },
 
-          // ===========================================
-          // DASHBOARD CARDS
-          // ===========================================
+          // DASHBOARD CARDS — UPDATED
 
           summary: {
             totalStores: stores.length,
 
-            // =========================================
-            // TOTAL ITEMS FROM INVENTORY IN
-            // =========================================
+            // TOTAL DISTINCT COMPANY ITEMS
 
-            totalItems: num(
-              inventoryTotals.total_items
-            ),
+            totalItems,
 
-            // =========================================
-            // TOTAL QUANTITY FROM INVENTORY IN
-            // =========================================
+            // TOTAL QUANTITY
 
-            totalQuantity: round(
-              num(inventoryTotals.total_quantity)
-            ),
+            totalQuantity,
 
             totalQuantityUom: uom,
+
+            totalQuantityByUom,
+
+            // RECEIPTS COVERED BY LEGACY STOCK
+
+            overlappingReceiptItems,
 
             activeStores: stores.filter(
               (s) => s.status === "ACTIVE"
@@ -775,21 +1022,23 @@ exports.getCompanyDashboard = async (req, res) => {
             pendingRFQs: num(pending.total),
 
             purchaseReceiptValue:
-              receiptPricing.purchase_receipt_value ?? null,
+              receiptPricing.purchase_receipt_value ??
+              null,
 
             receiptInvoiceValue:
-              receiptPricing.receipt_invoice_value ?? null,
+              receiptPricing.receipt_invoice_value ??
+              null,
 
-            pricedReceiptItems:
-              num(receiptPricing.priced_receipt_items),
+            pricedReceiptItems: num(
+              receiptPricing.priced_receipt_items
+            ),
 
-            unpricedReceiptItems:
-              num(receiptPricing.unpriced_receipt_items),
+            unpricedReceiptItems: num(
+              receiptPricing.unpriced_receipt_items
+            ),
           },
 
-          // ===========================================
-          // BAR GRAPH
-          // ===========================================
+          // INVENTORY MANAGEMENT BAR GRAPH
 
           inventoryManagement: {
             period,
@@ -801,9 +1050,9 @@ exports.getCompanyDashboard = async (req, res) => {
             data: chartRows.map(
               (row, index) => ({
                 label:
-                  period === "weekly"
-                    ? `Week ${index + 1}`
-                    : row.start_date.slice(0, 7),
+  period === "weekly"
+    ? "Week " + (index + 1)
+    : row.start_date.slice(0, 7),
 
                 startDate: row.start_date,
 
@@ -828,9 +1077,7 @@ exports.getCompanyDashboard = async (req, res) => {
             ),
           },
 
-          // ===========================================
-          // DONUT GRAPH
-          // ===========================================
+          // STOCK STATUS DONUT GRAPH
 
           stockStatus: {
             totalStockRecords,
@@ -840,9 +1087,7 @@ exports.getCompanyDashboard = async (req, res) => {
             data: stockStatusData,
           },
 
-          // ===========================================
           // STORE OVERVIEW TABLE
-          // ===========================================
 
           storeOverview: stores.map((s) => ({
             branchId: s.id,
@@ -890,16 +1135,16 @@ exports.getCompanyDashboard = async (req, res) => {
             receiptInvoiceValue:
               s.receipt_invoice_value ?? null,
 
-            pricedReceiptItems:
-              num(s.priced_receipt_items),
+            pricedReceiptItems: num(
+              s.priced_receipt_items
+            ),
 
-            unpricedReceiptItems:
-              num(s.unpriced_receipt_items),
+            unpricedReceiptItems: num(
+              s.unpriced_receipt_items
+            ),
           })),
 
-          // ===========================================
           // RECENT ACTIVITIES
-          // ===========================================
 
           recentActivities: activities.map((a) => ({
             id: a.event_id,
@@ -917,29 +1162,35 @@ exports.getCompanyDashboard = async (req, res) => {
             createdAt: a.event_at,
           })),
 
-          // ===========================================
           // DATA SOURCE INFORMATION
-          // ===========================================
 
           dataSources: {
             stockBalanceAndValue: "stocks",
 
-            stockIn: "inventory_ins",
-
             totalItems:
-              "inventory_ins (receipt record count)",
+              "Distinct item codes from stocks and eligible inventory_ins",
 
             totalQuantity:
-              "inventory_ins.quantity (received quantity by selected UOM)",
+              "Stock balance preferred per branch/item/UOM; receipt-only items use received quantity",
+
+            totalQuantityByUom:
+              "All company stores; units are not mixed",
+
+            overlappingReceiptItems:
+              "Receipt rows excluded from quantity due to a matching stock balance",
+
+            stockIn: "inventory_ins",
 
             stockOut: "stock_movements (OUT)",
 
             purchase:
               "approved and posted GRN count",
 
-            sale: "SALE movement count",
+            sale:
+              "SALE movement count",
 
-            periodTimezone: "Asia/Kolkata",
+            periodTimezone:
+              "Asia/Kolkata",
 
             purchaseReceiptValue:
               "inventory_ins.taxable_amount (historical receipts, excluding GST)",
@@ -954,9 +1205,9 @@ exports.getCompanyDashboard = async (req, res) => {
       }
     );
 
-    // =============================================
+    // =================================================
     // COMPANY NOT FOUND
-    // =============================================
+    // =================================================
 
     if (!data) {
       return res.status(404).json({
@@ -966,9 +1217,9 @@ exports.getCompanyDashboard = async (req, res) => {
       });
     }
 
-    // =============================================
+    // =================================================
     // SUCCESS RESPONSE
-    // =============================================
+    // =================================================
 
     return res.status(200).json({
       success: true,
@@ -980,6 +1231,7 @@ exports.getCompanyDashboard = async (req, res) => {
     });
 
   } catch (error) {
+
     console.error(
       "Failed to fetch company dashboard:",
       error
