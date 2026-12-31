@@ -1,6 +1,6 @@
 const { Op, QueryTypes } = require("sequelize");
 
-const generateGSTInvoicePDF = require("../../../utils/generateGSTInvoicePDF");
+const generateGSTInvoicePDF = require("../../../utils/invoice");
 
 const {
   sequelize,
