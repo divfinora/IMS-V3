@@ -2037,85 +2037,91 @@ exports.getInventory = async (req, res) => {
     // GET INVENTORY ITEMS LIST
     // =====================================================
 
-    const items = await sequelize.query(
-      `
-      SELECT
+// =====================================================
+// GET INVENTORY ITEMS LIST
+// =====================================================
 
-        id,
+const items = await sequelize.query(
+  `
+  SELECT
 
-        item AS item_name,
+    id,
 
-        item_code,
+    item AS item_name,
 
-        sku,
+    item_code,
 
-        category,
+    sku,
 
-        sub_category,
+    category,
 
-        brand,
+    sub_category,
 
-        model_no,
+    brand,
 
-        quantity,
+    model_no,
 
-        unit,
+    size,
 
-        hsn,
+    quantity,
 
-        grn,
+    unit,
 
-        batch_no,
+    hsn,
 
-        rate AS price_per_piece,
+    grn,
 
-        ROUND(
-          COALESCE(
-            quantity::numeric * rate::numeric,
-            value::numeric
-          ),
-          2
-        ) AS costing,
+    batch_no,
 
-        aging,
+    rate AS price_per_piece,
 
-        min_stock_level,
+    ROUND(
+      COALESCE(
+        quantity::numeric * rate::numeric,
+        value::numeric
+      ),
+      2
+    ) AS costing,
 
-        rack_no,
+    aging,
 
-        location,
+    min_stock_level,
 
-        created_at,
+    rack_no,
 
-        updated_at,
+    location,
 
-        CASE
+    created_at,
 
-          WHEN COALESCE(quantity, 0) <= 0
-          THEN 'out_of_stock'
+    updated_at,
 
-          WHEN quantity <= (${lowLimit})
-          THEN 'low_stock'
+    CASE
 
-          ELSE 'in_stock'
+      WHEN COALESCE(quantity, 0) <= 0
+      THEN 'out_of_stock'
 
-        END AS stock_status
+      WHEN quantity <= (${lowLimit})
+      THEN 'low_stock'
 
-      FROM public.stocks
+      ELSE 'in_stock'
 
-      ${where}
+    END AS stock_status
 
-      ORDER BY created_at DESC, id DESC
+  FROM public.stocks
 
-      LIMIT :limit
+  ${where}
 
-      OFFSET :offset
-      `,
-      {
-        replacements,
-        type: QueryTypes.SELECT,
-      }
-    );
+  ORDER BY created_at DESC, id DESC
+
+  LIMIT :limit
+
+  OFFSET :offset
+  `,
+  {
+    replacements,
+    type: QueryTypes.SELECT,
+  }
+);
 
 
     // =====================================================
