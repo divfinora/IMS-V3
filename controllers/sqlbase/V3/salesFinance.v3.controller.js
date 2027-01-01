@@ -1,6 +1,8 @@
 const { Op } = require("sequelize");
 const sequelize = require("../../../config/sqlcon");
-const Voucher = require("../../../model/SQL_Model/SalesVoucher");
+const Voucher = require(
+  "../../../model/SQL_Model/V3MODEL/SalesVoucher"
+);
 const pdf = require("../../../utils/salesVoucherPdf");
 const { sql,scope,banks,modes,input,ensure,id,str,date,money,todayIST } = require("../../../utils/salesVoucher");
 
