@@ -28,7 +28,9 @@ const grnRoutes = require(
 // =====================================================
 
 const salesFinanceRoutes = require("./routes/sql/v3.salesFinance");
-const SalesVoucher = require("./model/SQL_Model/SalesVoucher");
+const SalesVoucher = require(
+  "./model/SQL_Model/V3MODEL/SalesVoucher"
+);
 
 const v3InvoiceRoutes = require(
   "./routes/sql/v3.invoice.js"
