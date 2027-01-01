@@ -1,6 +1,8 @@
 const { DataTypes, Op } = require("sequelize");
 
-const sequelize = require("../../config/sqlcon");
+const sequelize = require(
+  "../../../config/sqlcon"
+);
 
 const SalesVoucher = sequelize.define(
 
