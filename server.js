@@ -27,6 +27,9 @@ const grnRoutes = require(
 // V3 INVOICE ROUTES IMPORT
 // =====================================================
 
+const salesFinanceRoutes = require("./routes/sql/v3.salesFinance");
+const SalesVoucher = require("./model/SQL_Model/SalesVoucher");
+
 const v3InvoiceRoutes = require(
   "./routes/sql/v3.invoice.js"
 );
@@ -121,6 +124,9 @@ app.use("/api/profile", require("./routes/userRoutes"));
 
 
 // =====================================================
+// SALES FINANCE
+app.use("/sql/v3/sales/finance", salesFinanceRoutes);
+
 // V3 INVOICE MANAGEMENT
 // EMPLOYEE + SUPER ADMIN
 // =====================================================
@@ -290,6 +296,10 @@ async function startServer() {
 
     await initDB();
 
+    // One-time creation. Never drop or alter existing tables automatically.
+    await SalesVoucher.sync();
+    console.log("Sales vouchers ready");
+
     console.log("✅ SQL DB initialized");
 
 
@@ -299,7 +309,7 @@ async function startServer() {
 
     // await connectRedis();
 
-    console.log("✅ Redis connected");
+    // console.log("✅ Redis connected");
 
 
     // ==========================================
