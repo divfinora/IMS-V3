@@ -463,10 +463,13 @@ adminSales.get(
 // 5. SUPER ADMIN SALES OVERVIEW
 // ALL COMPANIES + STORES + CUSTOMERS
 // =====================================================
+// =====================================================
+// 1. SUPER ADMIN SALES OVERVIEW
+// =====================================================
 
-adminSales.get(
+router.get(
 
-  "/admin/overview-sales",
+  "/admin/overview",
 
   superAdminV3.salesScreen
 
@@ -474,13 +477,12 @@ adminSales.get(
 
 
 // =====================================================
-// 6. CUSTOMER WISE SALES ORDERS
-// EXPANDED CUSTOMER ROW
+// 2. CUSTOMER WISE SALES ORDERS
 // =====================================================
 
-adminSales.get(
+router.get(
 
-  "/admin/overview/orders-sales",
+  "/admin/overview/orders",
 
   superAdminV3.salesScreen
 
@@ -488,11 +490,10 @@ adminSales.get(
 
 
 // =====================================================
-// 7. COMPLETE SALES ORDER DETAILS
-// SO + PRODUCTS + PL + DC + INVOICES
+// 3. COMPLETE SALES ORDER DETAILS
 // =====================================================
 
-adminSales.get(
+router.get(
 
   "/admin/overview/orders/:id",
 
