@@ -2747,6 +2747,373 @@ function roleDashboard(role) {
 
 }
 
+// =====================================================
+// GET SALES VOUCHER FORM DETAILS BY INVOICE ID
+// EMPLOYEE + SUPER ADMIN
+// =====================================================
+
+exports.getVoucherForm = api(
+
+  async (req, res, s) => {
+
+    // =====================================================
+    // VALIDATE INVOICE ID
+    // =====================================================
+
+    const invoice_id = id(
+
+      req.params.invoiceId,
+
+      "Invoice ID"
+
+    );
+
+
+    // =====================================================
+    // FETCH INVOICE WITH ROLE BASED ACCESS
+    // =====================================================
+
+    const i = await invoice(
+
+      invoice_id,
+
+      s
+
+    );
+
+
+    // =====================================================
+    // FETCH BANK ACCOUNTS AND INVOICE ITEMS
+    // =====================================================
+
+    const [bankAccounts, invoiceItems] =
+
+      await Promise.all([
+
+        banks(
+
+          i.branch_id,
+
+          i.company_id
+
+        ),
+
+        sql(
+
+          `
+
+          SELECT
+
+              ii.id,
+
+              ii.invoice_id,
+
+              ii.product_name,
+
+              ii.quantity,
+
+              ii.unit_price,
+
+              ii.subtotal
+
+          FROM public.invoice_items ii
+
+          WHERE ii.invoice_id = :invoice_id
+
+          ORDER BY ii.id ASC
+
+          `,
+
+          {
+
+            invoice_id: i.invoice_id,
+
+          }
+
+        ),
+
+      ]);
+
+
+    // =====================================================
+    // FETCH PREVIOUS PAYMENT HISTORY
+    // =====================================================
+
+    const previousPayments = await sql(
+
+      `
+
+      SELECT
+
+          id AS voucher_id,
+
+          voucher_no,
+
+          voucher_date,
+
+          payment_amount,
+
+          payment_mode,
+
+          bank_name,
+
+          account_last4,
+
+          cheque_no,
+
+          cheque_date,
+
+          transaction_reference,
+
+          narration,
+
+          status,
+
+          created_at
+
+      FROM public.sales_vouchers
+
+      WHERE invoice_id = :invoice_id
+
+      AND company_id = :company_id
+
+      AND branch_id = :branch_id
+
+      AND client_id = :client_id
+
+      AND status IN (
+
+          'approved',
+
+          'pending_approval'
+
+      )
+
+      ORDER BY voucher_date DESC, id DESC
+
+      `,
+
+      {
+
+        invoice_id: i.invoice_id,
+
+        company_id: i.company_id,
+
+        branch_id: i.branch_id,
+
+        client_id: i.client_id,
+
+      }
+
+    );
+
+
+    // =====================================================
+    // FINAL RESPONSE
+    // =====================================================
+
+    return res.status(200).json({
+
+      success: true,
+
+      message: "Voucher form details fetched successfully",
+
+      data: {
+
+        // PRESERVE EXISTING RESPONSE FIELDS
+
+        ...i,
+
+        ...snapshot(i),
+
+
+        // ================================================
+        // VOUCHER BASIC DETAILS
+        // ================================================
+
+        voucher_no: null,
+
+        voucher_type: "incoming",
+
+        voucher_date: todayIST(),
+
+        voucher_number_auto_generated: true,
+
+
+        // ================================================
+        // COMPANY DETAILS
+        // ================================================
+
+        company: {
+
+          id: i.company_id,
+
+          name: i.company_name,
+
+          address: i.company_address,
+
+          gstin: i.company_gstin,
+
+          cin: i.company_cin,
+
+        },
+
+
+        // ================================================
+        // STORE DETAILS
+        // ================================================
+
+        store: {
+
+          id: i.branch_id,
+
+          name: i.store_name,
+
+          code: i.store_code,
+
+        },
+
+
+        // ================================================
+        // CUSTOMER DETAILS
+        // ================================================
+
+        customer: {
+
+          id: i.client_id,
+
+          name: i.customer_name,
+
+          code: i.client_code,
+
+          address: i.customer_address,
+
+          gstin: i.customer_gstin,
+
+        },
+
+
+        // ================================================
+        // EXCEL VOUCHER FIELD MAPPING
+        // ================================================
+
+        payment_received_from: i.customer_name,
+
+        vendor_name: i.customer_name,
+
+        vendor_code: i.client_code,
+
+
+        // ================================================
+        // SALES ORDER DETAILS
+        // ================================================
+
+        sales_order: {
+
+          id: i.sales_order_id,
+
+          so_number: i.so_number,
+
+        },
+
+
+        // ================================================
+        // INVOICE DETAILS
+        // ================================================
+
+        invoice: {
+
+          id: i.invoice_id,
+
+          invoice_no: i.invoice_no,
+
+          invoice_date: i.invoice_date,
+
+          invoice_amount: i.invoice_amount,
+
+          payment_status: i.payment_status,
+
+        },
+
+
+        // ================================================
+        // INVOICE PRODUCTS
+        // ================================================
+
+        invoice_items: invoiceItems,
+
+
+        // ================================================
+        // PAYMENT SUMMARY
+        // ================================================
+
+        payment_summary: {
+
+          invoice_amount: i.invoice_amount,
+
+          received_amount: i.received_amount,
+
+          approved_amount: i.approved_amount,
+
+          pending_amount: i.due_amount,
+
+          due_amount: i.due_amount,
+
+          max_payment_amount: i.due_amount,
+
+          payment_status: i.payment_status,
+
+          total_payments: previousPayments.length,
+
+        },
+
+
+        // ================================================
+        // DEFAULT PAYMENT AMOUNT
+        // ================================================
+
+        payment_amount: i.due_amount,
+
+        pending_amount: i.due_amount,
+
+
+        // ================================================
+        // PAYMENT MODE DROPDOWN
+        // ================================================
+
+        payment_modes: modes,
+
+
+        // ================================================
+        // BANK ACCOUNT DROPDOWN
+        // ================================================
+
+        banks: bankAccounts,
+
+
+        // ================================================
+        // PREVIOUS VOUCHER HISTORY
+        // ================================================
+
+        previous_payments: previousPayments,
+
+
+        // ================================================
+        // ACTION PERMISSIONS
+        // ================================================
+
+        can_create_voucher: i.can_create_voucher,
+
+        approval_required: false,
+
+      },
+
+    });
+
+  }
+
+);
+
 
 // =====================================================
 // 10. EMPLOYEE FINANCE DASHBOARD
