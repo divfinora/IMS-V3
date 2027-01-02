@@ -15,7 +15,7 @@ const {
   downloadDocumentPdf,
 } = require(
   "../../controllers/sqlbase/V3/documentPdfController"
-
+);
 // =====================================================
 // SUPER ADMIN SALES CONTROLLER
 // =====================================================
