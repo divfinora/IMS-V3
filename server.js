@@ -127,7 +127,7 @@ app.use("/api/profile", require("./routes/userRoutes"));
 
 // =====================================================
 // SALES FINANCE
-app.use("/sql/v3/sales/finance", salesFinanceRoutes);
+app.use("/sql/finance", salesFinanceRoutes);
 
 // V3 INVOICE MANAGEMENT
 // EMPLOYEE + SUPER ADMIN
