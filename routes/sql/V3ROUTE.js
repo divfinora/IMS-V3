@@ -11,7 +11,10 @@ const router = express.Router();
 const controller = require(
   "../../controllers/sqlbase/V3/v3.controller"
 );
-
+const {
+  downloadDocumentPdf,
+} = require(
+  "../../controllers/sqlbase/V3/documentPdfController"
 
 // =====================================================
 // SUPER ADMIN SALES CONTROLLER
@@ -730,7 +733,10 @@ router.patch(
   controller.updateEmployee
 
 );
-
+router.get(
+  "/companies/:companyId/stores/:branchId/documents/:type/:id/pdf",
+  downloadDocumentPdf
+);
 
 // =====================================================
 // EXPORT ROUTER
