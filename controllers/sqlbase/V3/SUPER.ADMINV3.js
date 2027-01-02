@@ -4002,3 +4002,1223 @@ exports.adminStoreSalesOrder = api(
   }
 
 );
+
+
+
+
+// =====================================================
+// NEW SUPER ADMIN SALES SCREEN
+// EXISTING CONTROLLERS REMAIN UNCHANGED
+// =====================================================
+
+exports.salesScreen = api(async (req, res) => {
+
+  // ===================================================
+  // SUPER ADMIN VALIDATION
+  // ===================================================
+
+  check(
+    req.user?.role === "super_admin" &&
+    req.user.is_active !== false,
+    "Super Admin access required",
+    403
+  );
+
+  const q = req.query;
+
+  const num = (key) =>
+    q[key] == null ? null : id(q[key]);
+
+
+  // ===================================================
+  // DATE VALIDATION
+  // ===================================================
+
+  const day = (value) => {
+
+    if (value == null) return null;
+
+    check(
+      typeof value === "string" &&
+      /^[1-9]\d{3}-\d\d-\d\d$/.test(value) &&
+      Number.isFinite(Date.parse(value)) &&
+      new Date(value).toISOString().slice(0, 10) === value,
+      "Invalid date. Use YYYY-MM-DD"
+    );
+
+    return value;
+
+  };
+
+
+  // ===================================================
+  // FILTERS
+  // ===================================================
+
+  const p = {
+
+    company: num("company_id"),
+
+    branch: num("branch_id"),
+
+    client: num("client_id"),
+
+    page: num("page") ?? 1,
+
+    limit: num("limit") ?? 20,
+
+    tab: q.tab ?? "sales",
+
+    start: day(q.from),
+
+    end: day(q.to),
+
+    search: q.search ?? "",
+
+    status: q.status ?? "",
+
+  };
+
+
+  check(
+    p.limit <= 100,
+    "Maximum limit is 100"
+  );
+
+  check(
+    ["sales", "pending"].includes(p.tab),
+    "Invalid tab"
+  );
+
+  check(
+    !p.start || !p.end || p.start <= p.end,
+    "Invalid date range"
+  );
+
+  check(
+    typeof p.search === "string" &&
+    p.search.length <= 120 &&
+    !p.search.includes("\0"),
+    "Invalid search"
+  );
+
+  check(
+    typeof p.status === "string" &&
+    /^[a-z_]{0,40}$/.test(p.status),
+    "Invalid status"
+  );
+
+
+  p.offset = (p.page - 1) * p.limit;
+
+  p.search = p.search.trim();
+
+
+  // ===================================================
+  // CHECK MAIN DASHBOARD OR EXPANDED CUSTOMER ROW
+  // ===================================================
+
+  const expanded =
+
+    req.path.endsWith("/orders") ||
+
+    req.path.endsWith("/orders/");
+
+
+  if (expanded) {
+
+    check(
+      p.branch && p.client,
+      "branch_id and client_id required"
+    );
+
+  }
+
+
+  // ===================================================
+  // INDIA DATE FILTER
+  // ===================================================
+
+  const period = (alias) => `
+
+    (
+
+      :start IS NULL
+
+      OR ${alias}.created_at >= (
+
+        CAST(:start AS date)::timestamp
+
+        AT TIME ZONE 'Asia/Kolkata'
+
+      )
+
+    )
+
+    AND
+
+    (
+
+      :end IS NULL
+
+      OR ${alias}.created_at < (
+
+        (CAST(:end AS date) + 1)::timestamp
+
+        AT TIME ZONE 'Asia/Kolkata'
+
+      )
+
+    )
+
+  `;
+
+
+  // ===================================================
+  // COMPANY + STORE + CUSTOMER
+  // ===================================================
+
+  const scope = `
+
+    WITH customers AS (
+
+      SELECT
+
+        b.company_id,
+
+        co.company_name,
+
+        b.id AS branch_id,
+
+        b.name AS store_name,
+
+        b.code AS store_code,
+
+        c.id AS client_id,
+
+        c.client_code,
+
+        c.gst_number,
+
+        COALESCE(
+
+          NULLIF(
+            TRIM(to_jsonb(c)->>'company_name'),
+            ''
+          ),
+
+          c.name
+
+        ) AS customer_name
+
+      FROM public.branches b
+
+      INNER JOIN public.companies co
+
+        ON co.id = b.company_id
+
+      INNER JOIN public.clients c
+
+        ON c.branch_id = b.id
+
+        AND c.client_type = 'CUSTOMER'
+
+      WHERE
+
+        (
+
+          :company IS NULL
+
+          OR b.company_id = :company
+
+        )
+
+        AND
+
+        (
+
+          :branch IS NULL
+
+          OR b.id = :branch
+
+        )
+
+        AND
+
+        (
+
+          :client IS NULL
+
+          OR c.id = :client
+
+        )
+
+        AND STRPOS(
+
+          LOWER(
+
+            CONCAT_WS(
+
+              ' ',
+
+              b.name,
+
+              b.code,
+
+              c.name,
+
+              c.client_code,
+
+              c.gst_number,
+
+              to_jsonb(c)->>'company_name'
+
+            )
+
+          ),
+
+          LOWER(:search)
+
+        ) > 0
+
+    )
+
+  `;
+
+
+  // ===================================================
+  // DATABASE TRANSACTION
+  // ===================================================
+
+  const result = await sequelize.transaction(
+
+    {
+
+      readOnly: true,
+
+      isolationLevel: "REPEATABLE READ",
+
+    },
+
+    async (tx) => {
+
+      const one = async (sql) =>
+
+        (await docQuery(sql, p, tx))[0];
+
+
+      const output = {};
+
+
+      // ===============================================
+      // MAIN DASHBOARD CARDS
+      // ===============================================
+
+      if (!expanded) {
+
+        // CHECK SALES RETURN TABLE
+
+        const { available } = await one(`
+
+          SELECT
+
+            COUNT(*) = 3 AS available
+
+          FROM information_schema.columns
+
+          WHERE table_schema = 'public'
+
+          AND table_name = 'v3_sales_returns'
+
+          AND column_name IN (
+
+            'branch_id',
+
+            'client_id',
+
+            'created_at'
+
+          )
+
+        `);
+
+
+        output.returns_available = available;
+
+
+        // COMMON COUNT QUERY
+
+        const count = (
+
+          table,
+
+          condition = "true"
+
+        ) => `
+
+          (
+
+            SELECT COUNT(*)::int
+
+            FROM customers
+
+            INNER JOIN public.${table} x
+
+              USING(branch_id, client_id)
+
+            WHERE ${period("x")}
+
+            AND ${condition}
+
+          )
+
+        `;
+
+
+        // =============================================
+        // FOUR DASHBOARD CARDS
+        // =============================================
+
+        output.cards = await one(
+
+          scope + `
+
+          SELECT
+
+            (
+
+              SELECT COUNT(*)::int
+
+              FROM customers
+
+            ) AS total_customers,
+
+
+            ${count(
+
+              "quotations",
+
+              "x.status = 'pending'"
+
+            )} AS pending_quotations,
+
+
+            ${count(
+
+              "v3_sales_orders",
+
+              `x.status::text NOT IN (
+
+                'completed',
+
+                'invoiced',
+
+                'cancelled'
+
+              )`
+
+            )} AS active_sales_orders,
+
+
+            ${
+
+              available
+
+                ? count("v3_sales_returns")
+
+                : "NULL"
+
+            } AS sales_returns
+
+          `
+
+        );
+
+      }
+
+
+      // ===============================================
+      // MAIN TABLE OR CUSTOMER EXPANDED TABLE
+      // ===============================================
+
+      const rows = expanded
+
+        ? `
+
+          SELECT
+
+            *,
+
+            created_at AS latest
+
+          FROM selected
+
+        `
+
+        : `
+
+          SELECT
+
+            company_id,
+
+            company_name,
+
+            branch_id,
+
+            store_name,
+
+            store_code,
+
+            client_id,
+
+            client_code,
+
+            customer_name,
+
+            gst_number,
+
+
+            COUNT(*)::int AS total_so,
+
+
+            COALESCE(
+
+              SUM(order_value)
+
+              FILTER (
+
+                WHERE status <> 'cancelled'
+
+              ),
+
+              0
+
+            )::text AS total_order_value,
+
+
+            SUM(total_invoice)::int
+              AS total_invoice,
+
+
+            SUM(invoiced_value)::text
+              AS total_invoiced_value,
+
+
+            SUM(pending_value)::text
+              AS pending_value,
+
+
+            BOOL_OR(action_required)
+              AS action_required,
+
+
+            SUM(pending_packing_lists)::int
+              AS pending_packing_lists,
+
+
+            SUM(pending_invoices)::int
+              AS pending_invoices,
+
+
+            MAX(created_at) AS latest
+
+
+          FROM selected
+
+          GROUP BY
+
+            company_id,
+
+            company_name,
+
+            branch_id,
+
+            store_name,
+
+            store_code,
+
+            client_id,
+
+            client_code,
+
+            customer_name,
+
+            gst_number
+
+        `;
+
+
+      // ===============================================
+      // SORTING
+      // ===============================================
+
+      const sort = expanded
+
+        ? "latest DESC, sales_order_id DESC"
+
+        : "latest DESC, branch_id, client_id";
+
+
+      // ===============================================
+      // SALES ORDER CALCULATIONS
+      // ===============================================
+
+      const data = await one(
+
+        scope + `
+
+        , amounts AS (
+
+          SELECT
+
+            c.*,
+
+            o.id AS sales_order_id,
+
+            o.so_number,
+
+            o.created_at,
+
+            o.status::text AS status,
+
+            ROUND(
+
+              o.total_amount::numeric,
+
+              2
+
+            ) AS order_value,
+
+            i.*,
+
+
+            -- PENDING PACKING LIST APPROVALS
+
+            (
+
+              SELECT COUNT(*)::int
+
+              FROM public.v3_packing_lists l
+
+              WHERE l.sales_order_id = o.id
+
+              AND l.branch_id = o.branch_id
+
+              AND l.client_id = o.client_id
+
+              AND l.approval_state =
+                'pending_approval'
+
+              AND l.status = 'packed'
+
+            ) AS pending_packing_lists
+
+
+          FROM customers c
+
+          INNER JOIN public.v3_sales_orders o
+
+            USING(branch_id, client_id)
+
+
+          CROSS JOIN LATERAL (
+
+            SELECT
+
+              -- TOTAL APPROVED INVOICES
+
+              COUNT(*) FILTER (
+
+                WHERE x.status::text IN (
+
+                  'final',
+
+                  'paid'
+
+                )
+
+              )::int AS total_invoice,
+
+
+              -- TOTAL INVOICED VALUE
+
+              COALESCE(
+
+                SUM(
+
+                  ROUND(
+
+                    x.total_amount::numeric,
+
+                    2
+
+                  )
+
+                ) FILTER (
+
+                  WHERE x.status::text IN (
+
+                    'final',
+
+                    'paid'
+
+                  )
+
+                ),
+
+                0
+
+              ) AS invoiced_value,
+
+
+              -- PENDING INVOICE APPROVALS
+
+              COUNT(*) FILTER (
+
+                WHERE x.status::text = 'draft'
+
+                AND to_jsonb(x)->>'workflow_state'
+                  = 'pending_approval'
+
+              )::int AS pending_invoices
+
+
+            FROM public.invoices x
+
+            WHERE x.branch_id = o.branch_id
+
+            AND x.client_id = o.client_id
+
+            AND (
+
+              x.sales_order_id = o.id
+
+              OR
+
+              (
+
+                x.sales_order_id IS NULL
+
+                AND x.quotation_id =
+                  o.quotation_id
+
+              )
+
+            )
+
+          ) i
+
+
+          WHERE ${period("o")}
+
+          AND (
+
+            :status = ''
+
+            OR o.status::text = :status
+
+          )
+
+        ),
+
+
+        -- ============================================
+        -- ACTION REQUIRED AND PENDING VALUE
+        -- ============================================
+
+        flags AS (
+
+          SELECT
+
+            *,
+
+            (
+
+              pending_invoices +
+
+              pending_packing_lists > 0
+
+            ) AS action_required,
+
+
+            CASE
+
+              WHEN status = 'cancelled'
+
+              THEN 0
+
+              ELSE GREATEST(
+
+                order_value - invoiced_value,
+
+                0
+
+              )
+
+            END AS pending_value
+
+          FROM amounts
+
+        ),
+
+
+        -- ============================================
+        -- SALES TAB AND PENDING TAB
+        -- ============================================
+
+        selected AS (
+
+          SELECT *
+
+          FROM flags
+
+          WHERE
+
+            :tab = 'sales'
+
+            OR action_required
+
+            OR pending_value > 0
+
+            OR status = 'pending'
+
+        ),
+
+
+        results AS (
+
+          ${rows}
+
+        ),
+
+
+        -- ============================================
+        -- PAGINATION
+        -- ============================================
+
+        page_rows AS (
+
+          SELECT *
+
+          FROM results
+
+          ORDER BY ${sort}
+
+          LIMIT :limit
+
+          OFFSET :offset
+
+        )
+
+
+        SELECT
+
+          (
+
+            SELECT COUNT(*)::int
+
+            FROM results
+
+          ) AS total,
+
+
+          COALESCE(
+
+            JSON_AGG(
+
+              page_rows
+
+              ORDER BY ${sort}
+
+            ),
+
+            '[]'
+
+          ) AS records
+
+
+        FROM page_rows
+
+        `
+
+      );
+
+
+      // ===============================================
+      // FRONTEND ACTION URLS
+      // ===============================================
+
+      const base =
+
+        req.baseUrl + "/admin/overview/orders";
+
+
+      output.records = data.records.map(
+
+        (row, index) => {
+
+          row.s_no = p.offset + index + 1;
+
+
+          row.action_label =
+
+            row.action_required
+
+              ? "Action Required"
+
+              : null;
+
+
+          const filters = new URLSearchParams({
+
+            company_id: row.company_id,
+
+            branch_id: row.branch_id,
+
+            client_id: row.client_id,
+
+          });
+
+
+          // ===========================================
+          // CUSTOMER EXPANDED ROW
+          // ===========================================
+
+          if (expanded) {
+
+            const path =
+
+              req.baseUrl +
+
+              "/so/" +
+
+              row.sales_order_id;
+
+
+            row.details_url =
+
+              base +
+
+              "/" +
+
+              row.sales_order_id +
+
+              "?" +
+
+              filters.toString();
+
+
+            row.view_url =
+
+              path + "/json";
+
+
+            row.preview_url =
+
+              path + "/html";
+
+
+            row.pdf_url =
+
+              path + "/pdf";
+
+
+            row.status_label =
+
+              statusLabels[row.status] ||
+
+              row.status;
+
+          } else {
+
+
+            // =========================================
+            // MAIN CUSTOMER ROW
+            // =========================================
+
+            for (const key of [
+
+              "tab",
+
+              "from",
+
+              "to",
+
+              "status",
+
+              "search",
+
+            ]) {
+
+              if (q[key]) {
+
+                filters.set(
+
+                  key,
+
+                  q[key]
+
+                );
+
+              }
+
+            }
+
+
+            row.orders_url =
+
+              base +
+
+              "?" +
+
+              filters.toString();
+
+          }
+
+
+          return row;
+
+        }
+
+      );
+
+
+      // ===============================================
+      // PAGINATION RESPONSE
+      // ===============================================
+
+      output.pagination = {
+
+        page: p.page,
+
+        limit: p.limit,
+
+        total: data.total,
+
+        total_pages: Math.ceil(
+
+          data.total / p.limit
+
+        ),
+
+      };
+
+
+      return output;
+
+    }
+
+  );
+
+
+  // ===================================================
+  // FINAL RESPONSE
+  // ===================================================
+
+  return res.status(200).json({
+
+    success: true,
+
+    currency: "INR",
+
+    tab: p.tab,
+
+    ...result,
+
+  });
+
+});
+
+
+// =====================================================
+// NEW SUPER ADMIN SALES ORDER DETAILS SCREEN
+// REUSE EXISTING ORDER DETAILS CONTROLLER
+// =====================================================
+
+exports.salesScreenDetails = api(
+
+  async (req, res) => {
+
+    check(
+
+      req.user?.role === "super_admin" &&
+
+      req.user.is_active !== false,
+
+      "Super Admin access required",
+
+      403
+
+    );
+
+
+    const q = req.query;
+
+
+    const params = {
+
+      id: id(req.params.id),
+
+    };
+
+
+    // STORE VALIDATION
+
+    if (q.branch_id != null) {
+
+      params.branchId = id(q.branch_id);
+
+    }
+
+
+    // COMPANY VALIDATION
+
+    if (q.company_id != null) {
+
+      id(q.company_id);
+
+    }
+
+
+    // CUSTOMER VALIDATION
+
+    const client =
+
+      q.client_id == null
+
+        ? null
+
+        : id(q.client_id);
+
+
+    // REUSE EXISTING CONTROLLER
+
+    const request = Object.create(req);
+
+    request.params = params;
+
+
+    const response = {
+
+      set: (...args) => res.set(...args),
+
+
+      status(code) {
+
+        res.status(code);
+
+        return this;
+
+      },
+
+
+      json(data) {
+
+        if (!data.success) {
+
+          return res.json(data);
+
+        }
+
+
+        // CUSTOMER OWNERSHIP CHECK
+
+        if (
+
+          client &&
+
+          Number(data.customer.id) !== client
+
+        ) {
+
+          return res.status(404).json({
+
+            success: false,
+
+            message: "Sales order not found",
+
+          });
+
+        }
+
+
+        // =============================================
+        // FRONTEND SECTION VISIBILITY
+        // =============================================
+
+        data.sections = {
+
+          sales_order: true,
+
+          packing_lists:
+
+            data.packing_lists.length > 0,
+
+          delivery_challans:
+
+            data.delivery_challans.length > 0,
+
+          invoices:
+
+            data.invoices.length > 0,
+
+        };
+
+
+        // =============================================
+        // SUPER ADMIN ACTION REQUIRED
+        // =============================================
+
+        data.action_required = [
+
+          ...data.packing_lists,
+
+          ...data.invoices,
+
+        ].some(
+
+          (document) => document.can_approve
+
+        );
+
+
+        // =============================================
+        // PENDING INVOICE AMOUNT
+        // =============================================
+
+        const finance = data.financial_summary;
+
+
+        finance.pending_invoice_amount =
+
+          data.sales_order.status === "cancelled"
+
+            ? 0
+
+            : Math.max(
+
+                0,
+
+                finance.pending_invoice_amount
+
+              );
+
+
+        return res.json(data);
+
+      },
+
+    };
+
+
+    return exports.adminStoreSalesOrder(
+
+      request,
+
+      response
+
+    );
+
+  }
+
+);
