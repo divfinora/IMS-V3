@@ -1,356 +1,114 @@
 const express = require("express");
-const multer = require("multer");
 
 const router = express.Router();
 
-// =====================================================
-// COMMON DOCUMENT PDF CONTROLLER
-// =====================================================
-
-const {
-  downloadDocumentPdf,
-} = require(
-  "../../controllers/sqlbase/V3/documentPdfController"
-);
-
-// =====================================================
-// MAIN CONTROLLER
-// =====================================================
-
-const controller = require(
+const auth = require(
   "../../controllers/sqlbase/V3/v3.controller"
 );
 
-// =====================================================
-// COMPANY DASHBOARD
-// =====================================================
-
-const {
-  getCompanyDashboard,
-} = require(
-  "../../controllers/sqlbase/V3/companyDashboardController"
+const sales = require(
+  "../../controllers/sqlbase/V3/sales.v3.controller"
 );
 
-// =====================================================
-// COMPANY PURCHASE CONTROLLER
-// =====================================================
-
-const {
-  getCompanyPurchases,
-  exportCompanyPurchases,
-} = require(
-  "../../controllers/sqlbase/V3/companyPurchaseController"
+const superAdminV3 = require(
+  "../../controllers/sqlbase/V3/SUPER.ADMINV3"
 );
 
-// =====================================================
-// STORE OVERVIEW
-// =====================================================
-
-const {
-  getStoreOverview,
-} = require(
-  "../../controllers/sqlbase/V3/storeOverviewController"
+const checkPermission = require(
+  "../../middleware/v3.permission"
 );
 
+
 // =====================================================
-// STORE DETAIL OVERVIEW
+// CHECK AVAILABLE SALES FUNCTIONS
 // =====================================================
 
-const {
-  getStoreDetailOverview,
-} = require(
-  "../../controllers/sqlbase/V3/storeDetailOverviewController"
+console.log(
+  "✅ AVAILABLE SALES FUNCTIONS:",
+  Object.keys(sales)
 );
 
+
 // =====================================================
-// STORE INVENTORY
+// REQUIRED SALES CONTROLLER FUNCTIONS
 // =====================================================
 
-const {
-  getStoreInventory,
-} = require(
-  "../../controllers/sqlbase/V3/storeInventoryController"
+const requiredFunctions = [
+
+  "listClients",
+  "createClient",
+  "getSalesDashboard",
+
+  "items",
+
+  "createQuotation",
+  "listQuotations",
+  "getQuotation",
+  "quotationPdf",
+  "approveQuotation",
+
+  "getSalesOrders",
+  "getSingleSalesOrder",
+  "updateSalesOrderStatus",
+
+  "getSalesOrderDocuments",
+  "getSalesOrderInvoiceDocument",
+
+  "createPackingList",
+  "getPackingLists",
+  "getAllPackingLists",
+  "getPendingPackingLists",
+  "approvePackingList",
+  "rejectPackingList",
+
+  "getDeliveryChallans",
+
+  "getSalesDocument",
+
+  "convertInvoice",
+  "listInvoices",
+  "getInvoice",
+  "invoicePdf",
+
+];
+
+
+const missingFunctions = requiredFunctions.filter(
+  (name) => typeof sales[name] !== "function"
 );
 
-// =====================================================
-// STORE RFQ
-// =====================================================
 
-const {
-  getStoreRFQs,
-} = require(
-  "../../controllers/sqlbase/V3/storeRFQController"
-);
+if (missingFunctions.length > 0) {
 
-// =====================================================
-// STORE GRN
-// =====================================================
-
-const {
-  getStoreGRNs,
-} = require(
-  "../../controllers/sqlbase/V3/storeGRNController"
-);
-
-// =====================================================
-// STORE PURCHASE
-// =====================================================
-
-const {
-  getStorePurchases,
-  getPurchaseInvoice,
-  exportStorePurchases,
-} = require(
-  "../../controllers/sqlbase/V3/storePurchaseController"
-);
-
-// =====================================================
-// COMPANY LOGO MULTIPART MIDDLEWARE
-// =====================================================
-
-const allowedLogoTypes = new Set([
-  "image/jpeg",
-  "image/png",
-  "image/webp",
-]);
-
-const companyUpload = multer({
-
-  storage: multer.memoryStorage(),
-
-  limits: {
-
-    fileSize: 2 * 1024 * 1024,
-
-    files: 1,
-
-    fields: 16,
-
-    fieldSize: 64 * 1024,
-
-    parts: 18,
-
-  },
-
-  fileFilter: (req, file, cb) => {
-
-    if (!allowedLogoTypes.has(file.mimetype)) {
-
-      return cb(
-        new Error(
-          "Only JPG, PNG and WEBP images are allowed"
-        )
-      );
-
-    }
-
-    cb(null, true);
-
-  },
-
-}).single("logo");
-
-// =====================================================
-// HANDLE COMPANY UPLOAD ERRORS
-// =====================================================
-
-function parseCompanyForm(req, res, next) {
-
-  companyUpload(req, res, (error) => {
-
-    if (!error) {
-
-      return next();
-
-    }
-
-    if (error.code === "LIMIT_FILE_SIZE") {
-
-      return res.status(400).json({
-
-        success: false,
-
-        message: "Logo size cannot exceed 2MB",
-
-      });
-
-    }
-
-    if (error.code === "LIMIT_UNEXPECTED_FILE") {
-
-      return res.status(400).json({
-
-        success: false,
-
-        message:
-          "Only one logo file is allowed with field name logo",
-
-      });
-
-    }
-
-    if (
-      error.message ===
-      "Only JPG, PNG and WEBP images are allowed"
-    ) {
-
-      return res.status(400).json({
-
-        success: false,
-
-        message: error.message,
-
-      });
-
-    }
-
-    return res.status(400).json({
-
-      success: false,
-
-      message: "Invalid company form data",
-
-    });
-
-  });
+  throw new Error(
+    "❌ Missing Sales Controller Functions: " +
+    missingFunctions.join(", ")
+  );
 
 }
 
-// =====================================================
-// CONFIGURATION CHECK
-// =====================================================
 
-router.use(controller.configured);
-
-// =====================================================
-// LOGIN
-// =====================================================
-
-router.post(
-
-  "/login",
-
-  controller.login
-
+console.log(
+  "✅ All Sales Controller Functions Verified"
 );
 
-// =====================================================
-// AUTHENTICATION REQUIRED
-// =====================================================
-
-router.use(controller.auth);
 
 // =====================================================
-// GET LOGGED IN USER DETAILS
+// AUTHENTICATION
 // =====================================================
 
-router.get("/me", (req, res) => {
+router.use(auth.configured);
 
-  return res.status(200).json({
+router.use(auth.auth);
 
-    user: req.user,
-
-  });
-
-});
 
 // =====================================================
-// EMPLOYEE DASHBOARD
+// SUPER ADMIN ONLY MIDDLEWARE
 // =====================================================
 
-router.get(
+function superAdminOnly(req, res, next) {
 
-  "/dashboard-USER",
-
-  controller.getDashboard
-
-);
-
-// =====================================================
-// EMPLOYEE INVENTORY
-// =====================================================
-
-router.get(
-
-  "/inventory-USER",
-
-  controller.getInventory
-
-);
-
-// =====================================================
-// STORE RFQ TAB
-// =====================================================
-
-router.get(
-
-  "/companies/:companyId/stores/:branchId/rfqs",
-
-  getStoreRFQs
-
-);
-
-// =====================================================
-// STORE GRN TAB
-// =====================================================
-
-router.get(
-
-  "/companies/:companyId/stores/:branchId/grns",
-
-  getStoreGRNs
-
-);
-
-// =====================================================
-// STORE PURCHASE TAB
-// =====================================================
-
-router.get(
-
-  "/companies/:companyId/stores/:branchId/purchases",
-
-  getStorePurchases
-
-);
-
-// =====================================================
-// EXPORT STORE PURCHASE HISTORY
-// =====================================================
-
-router.get(
-
-  "/companies/:companyId/stores/:branchId/purchases/export",
-
-  exportStorePurchases
-
-);
-
-// =====================================================
-// SINGLE PURCHASE INVOICE DETAILS
-// =====================================================
-
-router.get(
-
-  "/companies/:companyId/stores/:branchId/purchases/invoices/:grnId",
-
-  getPurchaseInvoice
-
-);
-
-// =====================================================
-// SUPER ADMIN ACCESS ONLY
-// =====================================================
-
-router.use((req, res, next) => {
-
-  if (
-
-    req.user?.role !== "super_admin" ||
-
-    req.user.is_active === false
-
-  ) {
+  if (req.user?.role !== "super_admin") {
 
     return res.status(403).json({
 
@@ -362,225 +120,682 @@ router.use((req, res, next) => {
 
   }
 
-  next();
+  return next();
 
-});
+}
 
-// =====================================================
-// COMPANY MANAGEMENT
-// =====================================================
-
-// CREATE COMPANY WITH LOGO UPLOAD
-
-router.post(
-
-  "/companies",
-
-  parseCompanyForm,
-
-  controller.createCompany
-
-);
-
-// GET ALL COMPANIES
-
-router.get(
-
-  "/companies",
-
-  controller.companies
-
-);
 
 // =====================================================
-// COMPANY DASHBOARD
+// SALES / INVENTORY / SUPER ADMIN DOCUMENT ACCESS
 // =====================================================
 
-router.get(
+function documentAccess(req, res, next) {
 
-  "/companies/:companyId/dashboard",
+  const user = req.user;
 
-  getCompanyDashboard
 
-);
+  // SUPER ADMIN ACCESS
+
+  if (user?.role === "super_admin") {
+
+    return next();
+
+  }
+
+
+  // EMPLOYEE ACCESS
+
+  if (
+
+    user?.role === "employee" &&
+
+    user.branch_id &&
+
+    (
+
+      user.permissions?.sales ||
+
+      user.permissions?.inventory
+
+    )
+
+  ) {
+
+    return next();
+
+  }
+
+
+  return res.status(403).json({
+
+    success: false,
+
+    message: "Sales or Inventory permission required",
+
+  });
+
+}
+
 
 // =====================================================
-// COMPANY PURCHASE HISTORY
-// =====================================================
-
-router.get(
-
-  "/companies/:companyId/purchases",
-
-  getCompanyPurchases
-
-);
-
-// =====================================================
-// EXPORT COMPANY PURCHASE HISTORY
-// =====================================================
-
-router.get(
-
-  "/companies/:companyId/purchases/export",
-
-  exportCompanyPurchases
-
-);
-
-// =====================================================
-// STORE OVERVIEW
+// 1. SALES DASHBOARD
 // =====================================================
 
 router.get(
 
-  "/companies/:companyId/store-overview",
+  "/dashboard-user-sales",
 
-  getStoreOverview
+  sales.getSalesDashboard
 
 );
 
+
+console.log(
+  "✅ Sales Dashboard Routes Loaded"
+);
+
+
 // =====================================================
-// SINGLE STORE DETAIL OVERVIEW
+// 2. SUPER ADMIN PACKING LIST APPROVAL
 // =====================================================
+
+
+// GET ALL PENDING PACKING LISTS
 
 router.get(
 
-  "/companies/:companyId/stores/:branchId/overview",
+  "/packing-lists/pending",
 
-  getStoreDetailOverview
+  superAdminOnly,
 
-);
-
-// =====================================================
-// STORE INVENTORY TAB
-// =====================================================
-
-router.get(
-
-  "/companies/:companyId/stores/:branchId/inventory",
-
-  getStoreInventory
+  sales.getPendingPackingLists
 
 );
 
-// =====================================================
-// STORE MANAGEMENT
-// =====================================================
 
-// CREATE STORE
-
-router.post(
-
-  "/stores",
-
-  controller.createStore
-
-);
-
-// CREATE STORE INSIDE COMPANY
-
-router.post(
-
-  "/companies/:companyId/stores",
-
-  controller.createStore
-
-);
-
-// GET COMPANY WISE STORES
-
-router.get(
-
-  "/companies/:companyId/stores",
-
-  controller.stores
-
-);
-
-// =====================================================
-// EMPLOYEE MANAGEMENT
-// =====================================================
-
-// CREATE EMPLOYEE
-
-router.post(
-
-  "/employees",
-
-  controller.createEmployee
-
-);
-
-// CREATE EMPLOYEE INSIDE COMPANY AND STORE
-
-router.post(
-
-  "/companies/:companyId/stores/:branchId/employees",
-
-  controller.createEmployee
-
-);
-
-// GET STORE WISE EMPLOYEES
-
-router.get(
-
-  "/stores/:branchId/employees",
-
-  controller.employees
-
-);
-
-// =====================================================
-// UPDATE EMPLOYEE PERMISSIONS
-// =====================================================
+// APPROVE PACKING LIST
 
 router.patch(
 
-  "/stores/:branchId/employees/:userId/permissions",
+  "/packing-lists/:id/approve",
 
-  controller.updatePermissions
+  superAdminOnly,
 
-);
-
-// =====================================================
-// GET SINGLE EMPLOYEE
-// =====================================================
-
-router.get(
-
-  "/stores/:branchId/employees/:userId",
-
-  controller.getEmployee
+  sales.approvePackingList
 
 );
 
-// =====================================================
-// UPDATE EMPLOYEE
-// =====================================================
+
+// REJECT PACKING LIST
 
 router.patch(
 
-  "/stores/:branchId/employees/:userId",
+  "/packing-lists/:id/reject",
 
-  controller.updateEmployee
+  superAdminOnly,
+
+  sales.rejectPackingList
 
 );
 
+
+console.log(
+  "✅ Packing List Approval Routes Loaded"
+);
+
+
 // =====================================================
-// COMMON DOCUMENT PDF DOWNLOAD
-// RFQ / GRN / SALES INVOICE
-// SUPER ADMIN ONLY
+// 3. DELIVERY CHALLAN
 // =====================================================
 
 router.get(
 
-  "/companies/:companyId/stores/:branchId/documents/:type/:id/pdf",
+  "/delivery-challans",
 
-  downloadDocumentPdf
+  documentAccess,
+
+  sales.getDeliveryChallans
 
 );
+
+
+console.log(
+  "✅ Delivery Challan Routes Loaded"
+);
+
+
+// =====================================================
+// 4. SALES DOCUMENTS
+// SUPER ADMIN + SALES + INVENTORY
+// =====================================================
+
+
+// SALES ORDER DOCUMENT
+// FORMAT = PDF / HTML / JSON
+
+router.get(
+
+  "/so/:id/:format",
+
+  documentAccess,
+
+  (req, res, next) => {
+
+    req.params.kind = "so";
+
+    next();
+
+  },
+
+  sales.getSalesDocument
+
+);
+
+
+// PACKING LIST DOCUMENT
+// FORMAT = PDF / HTML / JSON
+
+router.get(
+
+  "/pl/:id/:format",
+
+  documentAccess,
+
+  (req, res, next) => {
+
+    req.params.kind = "pl";
+
+    next();
+
+  },
+
+  sales.getSalesDocument
+
+);
+
+
+// DELIVERY CHALLAN DOCUMENT
+// FORMAT = PDF / HTML / JSON
+
+router.get(
+
+  "/dc/:id/:format",
+
+  documentAccess,
+
+  (req, res, next) => {
+
+    req.params.kind = "dc";
+
+    next();
+
+  },
+
+  sales.getSalesDocument
+
+);
+
+
+console.log(
+  "✅ Sales Document Routes Loaded"
+);
+
+
+// =====================================================
+// 5. PACKING LIST MANAGEMENT
+// =====================================================
+
+
+// CREATE PACKING LIST
+
+router.post(
+
+  "/sales-orders/:id/packing-lists",
+
+  documentAccess,
+
+  (req, res, next) => {
+
+    if (!req.user.branch_id) {
+
+      return res.status(403).json({
+
+        success: false,
+
+        message: "Store account required",
+
+      });
+
+    }
+
+    next();
+
+  },
+
+  sales.createPackingList
+
+);
+
+
+// GET SALES ORDER WISE PACKING LISTS
+
+router.get(
+
+  "/sales-orders/:id/packing-lists",
+
+  documentAccess,
+
+  (req, res, next) => {
+
+    if (!req.user.branch_id) {
+
+      return res.status(403).json({
+
+        success: false,
+
+        message: "Store account required",
+
+      });
+
+    }
+
+    next();
+
+  },
+
+  sales.getPackingLists
+
+);
+
+
+// GET ALL PACKING LISTS
+
+router.get(
+
+  "/packing-lists",
+
+  documentAccess,
+
+  sales.getAllPackingLists
+
+);
+
+
+console.log(
+  "✅ Packing List Routes Loaded"
+);
+
+
+// =====================================================
+// 6. SALES ORDER RELATED DOCUMENTS
+// =====================================================
+
+
+// GET ALL RELATED DOCUMENTS
+// SO + PL + DC + INVOICE
+
+router.get(
+
+  "/sales-orders/:id/documents",
+
+  documentAccess,
+
+  sales.getSalesOrderDocuments
+
+);
+
+
+// GET RELATED INVOICE DOCUMENT
+
+router.get(
+
+  "/sales-orders/:id/documents/invoices/:invoiceId/:format",
+
+  documentAccess,
+
+  sales.getSalesOrderInvoiceDocument
+
+);
+
+
+console.log(
+  "✅ Sales Order Related Document Routes Loaded"
+);
+
+
+// =====================================================
+// 7. SUPER ADMIN STORE SALES DASHBOARD
+// =====================================================
+
+router.get(
+
+  "/admin/stores/:branchId/sales",
+
+  superAdminOnly,
+
+  superAdminV3.adminStoreSales
+
+);
+
+
+// =====================================================
+// 8. SUPER ADMIN STORE WISE SALES ORDER DETAILS
+// =====================================================
+
+router.get(
+
+  "/admin/stores/:branchId/sales/orders/:id",
+
+  superAdminOnly,
+
+  superAdminV3.adminStoreSalesOrder
+
+);
+
+
+// =====================================================
+// 9. SUPER ADMIN GLOBAL SALES DASHBOARD
+// =====================================================
+
+router.get(
+
+  "/admin/sales-dashboard",
+
+  superAdminOnly,
+
+  superAdminV3.getAdminSalesDashboard
+
+);
+
+
+// =====================================================
+// 10. SUPER ADMIN SINGLE SALES ORDER DETAILS
+// =====================================================
+
+router.get(
+
+  "/admin/sales-orders/:id/details",
+
+  superAdminOnly,
+
+  superAdminV3.adminStoreSalesOrder
+
+);
+
+
+// =====================================================
+// 11. NEW SUPER ADMIN SALES OVERVIEW
+// ALL COMPANIES + ALL STORES + ALL CUSTOMERS
+// =====================================================
+
+router.get(
+
+  "/admin/overview",
+
+  superAdminOnly,
+
+  superAdminV3.salesScreen
+
+);
+
+
+// =====================================================
+// 12. NEW SUPER ADMIN CUSTOMER WISE SALES ORDERS
+// EXPANDED CUSTOMER ROW
+// =====================================================
+
+router.get(
+
+  "/admin/overview/orders",
+
+  superAdminOnly,
+
+  superAdminV3.salesScreen
+
+);
+
+
+// =====================================================
+// 13. NEW SUPER ADMIN COMPLETE SALES ORDER DETAILS
+// SO + PRODUCTS + PL + DC + INVOICES
+// =====================================================
+
+router.get(
+
+  "/admin/overview/orders/:id",
+
+  superAdminOnly,
+
+  superAdminV3.salesScreenDetails
+
+);
+
+
+console.log(
+  "✅ Super Admin Sales APIs Loaded"
+);
+
+
+// =====================================================
+// IMPORTANT
+// EMPLOYEE SALES PERMISSION STARTS HERE
+// KEEP ALL SUPER ADMIN ROUTES ABOVE THIS MIDDLEWARE
+// =====================================================
+
+router.use(checkPermission("sales"));
+
+
+// =====================================================
+// 14. CUSTOMER MANAGEMENT
+// =====================================================
+
+
+// GET ALL CUSTOMERS
+
+router.get(
+
+  "/clients",
+
+  sales.listClients
+
+);
+
+
+// CREATE CUSTOMER
+
+router.post(
+
+  "/clients-create",
+
+  sales.createClient
+
+);
+
+
+console.log(
+  "✅ Customer Routes Loaded"
+);
+
+
+// =====================================================
+// 15. INVENTORY ITEMS
+// =====================================================
+
+router.get(
+
+  "/items",
+
+  sales.items
+
+);
+
+
+console.log(
+  "✅ Inventory Item Routes Loaded"
+);
+
+
+// =====================================================
+// 16. QUOTATION MANAGEMENT
+// =====================================================
+
+
+// CREATE QUOTATION OR DIRECT SALES ORDER
+
+router.post(
+
+  "/qt-gen",
+
+  sales.createQuotation
+
+);
+
+
+// GET ALL QUOTATIONS
+
+router.get(
+
+  "/quotations",
+
+  sales.listQuotations
+
+);
+
+
+// GET SINGLE QUOTATION
+
+router.get(
+
+  "/quotations/:id",
+
+  sales.getQuotation
+
+);
+
+
+// DOWNLOAD QUOTATION PDF
+
+router.get(
+
+  "/quotations/:id/pdf",
+
+  sales.quotationPdf
+
+);
+
+
+// APPROVE QUOTATION AND CREATE SALES ORDER
+
+router.put(
+
+  "/approve/:id",
+
+  sales.approveQuotation
+
+);
+
+
+console.log(
+  "✅ Quotation Routes Loaded"
+);
+
+
+// =====================================================
+// 17. SALES ORDER MANAGEMENT
+// =====================================================
+
+
+// GET ALL SALES ORDERS
+
+router.get(
+
+  "/sales-orders",
+
+  sales.getSalesOrders
+
+);
+
+
+// GET SINGLE SALES ORDER
+
+router.get(
+
+  "/sales-orders/:id",
+
+  sales.getSingleSalesOrder
+
+);
+
+
+// UPDATE SALES ORDER STATUS
+
+router.patch(
+
+  "/sales-orders/:id/actions/:action",
+
+  sales.updateSalesOrderStatus
+
+);
+
+
+console.log(
+  "✅ Sales Order Routes Loaded"
+);
+
+
+// =====================================================
+// 18. INVOICE MANAGEMENT
+// =====================================================
+
+
+// CONVERT TO INVOICE
+
+router.post(
+
+  "/gt/:id/convert-invoice",
+
+  sales.convertInvoice
+
+);
+
+
+// GET ALL INVOICES
+
+router.get(
+
+  "/invoices",
+
+  sales.listInvoices
+
+);
+
+
+// GET SINGLE INVOICE
+
+router.get(
+
+  "/invoices/:id",
+
+  sales.getInvoice
+
+);
+
+
+// DOWNLOAD INVOICE PDF
+
+router.get(
+
+  "/invoices/:id/pdf",
+
+  sales.invoicePdf
+
+);
+
+
+console.log(
+  "✅ Invoice Routes Loaded"
+);
+
 
 // =====================================================
 // EXPORT ROUTER
