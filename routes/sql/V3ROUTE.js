@@ -469,7 +469,7 @@ adminSales.get(
 
 router.get(
 
-  "/sales/admin/overview",
+  "/admin/overview",
 
   superAdminV3.salesScreen
 
