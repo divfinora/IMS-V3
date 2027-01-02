@@ -24,10 +24,12 @@ const grnRoutes = require(
 
 
 // =====================================================
-// V3 INVOICE ROUTES IMPORT
+// V3 INVOICE AND FINANCE ROUTES IMPORT
 // =====================================================
 
-const salesFinanceRoutes = require("./routes/sql/v3.salesFinance");
+const salesFinanceRoutes = require(
+  "./routes/sql/v3.salesFinance"
+);
 
 const SalesVoucher = require(
   "./model/SQL_Model/V3MODEL/SalesVoucher"
@@ -128,6 +130,7 @@ app.use("/api/profile", require("./routes/userRoutes"));
 
 // =====================================================
 // SALES FINANCE
+// INCOMING VOUCHER / CUSTOMER LEDGER
 // =====================================================
 
 app.use("/sql/finance", salesFinanceRoutes);
@@ -209,13 +212,16 @@ app.use("/sql", require("./routes/sql/sqlauth"));
 
 app.use("/sqlstock", require("./routes/sql/stock.sql"));
 
-app.use("/hrrole", require("./routes/sql/hrrole"));
+app.use("/hrrole", require("./routes/sql/sqlhr.route"));
 
 app.use("/sqlbranch", require("./routes/sql/sql.admin"));
 
 app.use(
+
   "/stock-manager",
+
   require("./routes/sql/stock.manager")
+
 );
 
 app.use("/ladger", require("./routes/sql/ladgerroute"));
@@ -225,8 +231,11 @@ app.use("/sales", require("./routes/sql/sales"));
 app.use("/combine", require("./routes/sql/combineroute"));
 
 app.use(
+
   "/system-setting",
+
   require("./routes/sql/systemSettingRoutes")
+
 );
 
 app.use("/getcsv", require("./routes/sql/csv"));
@@ -236,8 +245,11 @@ app.use("/profile", require("./routes/sql/profile"));
 app.use("/excel", require("./routes/sql/importRoutes"));
 
 app.use(
+
   "/batch",
+
   require("./routes/sql/batch.routes")
+
 );
 
 app.use("/api/rfq", rfqRoutes);
@@ -320,7 +332,11 @@ async function startServer() {
 
     await initDB();
 
-    // One-time creation. Never drop or alter existing tables automatically.
+
+    // ==========================================
+    // SALES VOUCHER TABLE
+    // ==========================================
+
     await SalesVoucher.sync();
 
     console.log("Sales vouchers ready");
