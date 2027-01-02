@@ -2,10 +2,17 @@ const express = require("express");
 const multer = require("multer");
 
 const router = express.Router();
+
+// =====================================================
+// COMMON DOCUMENT PDF CONTROLLER
+// =====================================================
+
 const {
   downloadDocumentPdf,
 } = require(
   "../../controllers/sqlbase/V3/documentPdfController"
+);
+
 // =====================================================
 // MAIN CONTROLLER
 // =====================================================
@@ -102,13 +109,9 @@ const {
 // =====================================================
 
 const allowedLogoTypes = new Set([
-
   "image/jpeg",
-
   "image/png",
-
   "image/webp",
-
 ]);
 
 const companyUpload = multer({
@@ -131,18 +134,12 @@ const companyUpload = multer({
 
   fileFilter: (req, file, cb) => {
 
-    if (
-      !allowedLogoTypes.has(
-        file.mimetype
-      )
-    ) {
+    if (!allowedLogoTypes.has(file.mimetype)) {
 
       return cb(
-
         new Error(
           "Only JPG, PNG and WEBP images are allowed"
         )
-
       );
 
     }
@@ -157,83 +154,65 @@ const companyUpload = multer({
 // HANDLE COMPANY UPLOAD ERRORS
 // =====================================================
 
-function parseCompanyForm(
-  req,
-  res,
-  next
-) {
+function parseCompanyForm(req, res, next) {
 
-  companyUpload(
-    req,
-    res,
+  companyUpload(req, res, (error) => {
 
-    (error) => {
+    if (!error) {
 
-      if (!error) {
+      return next();
 
-        return next();
+    }
 
-      }
+    if (error.code === "LIMIT_FILE_SIZE") {
 
-      if (
-        error.code ===
-        "LIMIT_FILE_SIZE"
-      ) {
+      return res.status(400).json({
 
-        return res.status(400).json({
+        success: false,
 
-          success: false,
+        message: "Logo size cannot exceed 2MB",
 
-          message:
-            "Logo size cannot exceed 2MB",
+      });
 
-        });
+    }
 
-      }
-
-      if (
-        error.code ===
-        "LIMIT_UNEXPECTED_FILE"
-      ) {
-
-        return res.status(400).json({
-
-          success: false,
-
-          message:
-            "Only one logo file is allowed with field name logo",
-
-        });
-
-      }
-
-      if (
-        error.message ===
-        "Only JPG, PNG and WEBP images are allowed"
-      ) {
-
-        return res.status(400).json({
-
-          success: false,
-
-          message: error.message,
-
-        });
-
-      }
+    if (error.code === "LIMIT_UNEXPECTED_FILE") {
 
       return res.status(400).json({
 
         success: false,
 
         message:
-          "Invalid company form data",
+          "Only one logo file is allowed with field name logo",
 
       });
 
     }
 
-  );
+    if (
+      error.message ===
+      "Only JPG, PNG and WEBP images are allowed"
+    ) {
+
+      return res.status(400).json({
+
+        success: false,
+
+        message: error.message,
+
+      });
+
+    }
+
+    return res.status(400).json({
+
+      success: false,
+
+      message: "Invalid company form data",
+
+    });
+
+  });
 
 }
 
@@ -241,9 +220,7 @@ function parseCompanyForm(
 // CONFIGURATION CHECK
 // =====================================================
 
-router.use(
-  controller.configured
-);
+router.use(controller.configured);
 
 // =====================================================
 // LOGIN
@@ -261,9 +238,7 @@ router.post(
 // AUTHENTICATION REQUIRED
 // =====================================================
 
-router.use(
-  controller.auth
-);
+router.use(controller.auth);
 
 // =====================================================
 // GET LOGGED IN USER DETAILS
@@ -381,8 +356,7 @@ router.use((req, res, next) => {
 
       success: false,
 
-      message:
-        "Access denied. Super Admin only",
+      message: "Access denied. Super Admin only",
 
     });
 
@@ -431,10 +405,7 @@ router.get(
 );
 
 // =====================================================
-// COMPANY PURCHASE HISTORY — NEW
-// =====================================================
-// Company-level vendor-wise purchase history.
-// Includes all stores of the selected company.
+// COMPANY PURCHASE HISTORY
 // =====================================================
 
 router.get(
@@ -446,7 +417,7 @@ router.get(
 );
 
 // =====================================================
-// EXPORT COMPANY PURCHASE HISTORY — NEW
+// EXPORT COMPANY PURCHASE HISTORY
 // =====================================================
 
 router.get(
@@ -596,15 +567,21 @@ router.patch(
   controller.updateEmployee
 
 );
+
 // =====================================================
 // COMMON DOCUMENT PDF DOWNLOAD
 // RFQ / GRN / SALES INVOICE
+// SUPER ADMIN ONLY
 // =====================================================
 
 router.get(
+
   "/companies/:companyId/stores/:branchId/documents/:type/:id/pdf",
+
   downloadDocumentPdf
+
 );
+
 // =====================================================
 // EXPORT ROUTER
 // =====================================================
