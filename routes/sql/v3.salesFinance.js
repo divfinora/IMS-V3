@@ -230,7 +230,13 @@ router.post(
 
 );
 
+router.get(
 
+  "/invoices/:invoiceId/voucher-form",
+
+  finance.getVoucherForm
+
+);
 // =====================================================
 // 7. INVOICE WISE VOUCHER HISTORY
 // =====================================================
