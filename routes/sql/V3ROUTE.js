@@ -466,7 +466,7 @@ adminSales.get(
 
 adminSales.get(
 
-  "/admin/overview",
+  "/admin/overview-sales",
 
   superAdminV3.salesScreen
 
@@ -480,7 +480,7 @@ adminSales.get(
 
 adminSales.get(
 
-  "/admin/overview/orders",
+  "/admin/overview/orders-sales",
 
   superAdminV3.salesScreen
 
