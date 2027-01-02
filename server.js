@@ -28,6 +28,7 @@ const grnRoutes = require(
 // =====================================================
 
 const salesFinanceRoutes = require("./routes/sql/v3.salesFinance");
+
 const SalesVoucher = require(
   "./model/SQL_Model/V3MODEL/SalesVoucher"
 );
@@ -127,24 +128,45 @@ app.use("/api/profile", require("./routes/userRoutes"));
 
 // =====================================================
 // SALES FINANCE
+// =====================================================
+
 app.use("/sql/finance", salesFinanceRoutes);
 
+
+// =====================================================
 // V3 INVOICE MANAGEMENT
 // EMPLOYEE + SUPER ADMIN
+// ONLY HANDLE INVOICE REQUESTS
 // =====================================================
 
 app.use(
 
   "/sql/v3/sales",
 
-  v3InvoiceRoutes
+  (req, res, next) => {
+
+    if (
+
+      req.path === "/invoices" ||
+
+      req.path.startsWith("/invoices/")
+
+    ) {
+
+      return v3InvoiceRoutes(req, res, next);
+
+    }
+
+    return next();
+
+  }
 
 );
 
 
 // =====================================================
 // V3 SALES MANAGEMENT
-// QT / SO / PL / DC
+// QT / SO / PL / DC / SUPER ADMIN
 // =====================================================
 
 app.use(
@@ -187,7 +209,7 @@ app.use("/sql", require("./routes/sql/sqlauth"));
 
 app.use("/sqlstock", require("./routes/sql/stock.sql"));
 
-app.use("/hrrole", require("./routes/sql/sqlhr.route"));
+app.use("/hrrole", require("./routes/sql/hrrole"));
 
 app.use("/sqlbranch", require("./routes/sql/sql.admin"));
 
@@ -300,6 +322,7 @@ async function startServer() {
 
     // One-time creation. Never drop or alter existing tables automatically.
     await SalesVoucher.sync();
+
     console.log("Sales vouchers ready");
 
     console.log("✅ SQL DB initialized");
