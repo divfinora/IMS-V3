@@ -3,6 +3,7 @@ const multer = require("multer");
 
 const router = express.Router();
 
+
 // =====================================================
 // MAIN CONTROLLER
 // =====================================================
@@ -10,6 +11,16 @@ const router = express.Router();
 const controller = require(
   "../../controllers/sqlbase/V3/v3.controller"
 );
+
+
+// =====================================================
+// SUPER ADMIN SALES CONTROLLER
+// =====================================================
+
+const superAdminV3 = require(
+  "../../controllers/sqlbase/V3/SUPER.ADMINV3"
+);
+
 
 // =====================================================
 // COMPANY DASHBOARD
@@ -20,6 +31,7 @@ const {
 } = require(
   "../../controllers/sqlbase/V3/companyDashboardController"
 );
+
 
 // =====================================================
 // COMPANY PURCHASE CONTROLLER
@@ -32,6 +44,7 @@ const {
   "../../controllers/sqlbase/V3/companyPurchaseController"
 );
 
+
 // =====================================================
 // STORE OVERVIEW
 // =====================================================
@@ -41,6 +54,7 @@ const {
 } = require(
   "../../controllers/sqlbase/V3/storeOverviewController"
 );
+
 
 // =====================================================
 // STORE DETAIL OVERVIEW
@@ -52,6 +66,7 @@ const {
   "../../controllers/sqlbase/V3/storeDetailOverviewController"
 );
 
+
 // =====================================================
 // STORE INVENTORY
 // =====================================================
@@ -61,6 +76,7 @@ const {
 } = require(
   "../../controllers/sqlbase/V3/storeInventoryController"
 );
+
 
 // =====================================================
 // STORE RFQ
@@ -72,6 +88,7 @@ const {
   "../../controllers/sqlbase/V3/storeRFQController"
 );
 
+
 // =====================================================
 // STORE GRN
 // =====================================================
@@ -81,6 +98,7 @@ const {
 } = require(
   "../../controllers/sqlbase/V3/storeGRNController"
 );
+
 
 // =====================================================
 // STORE PURCHASE
@@ -93,6 +111,7 @@ const {
 } = require(
   "../../controllers/sqlbase/V3/storePurchaseController"
 );
+
 
 // =====================================================
 // COMPANY LOGO MULTIPART MIDDLEWARE
@@ -107,6 +126,7 @@ const allowedLogoTypes = new Set([
   "image/webp",
 
 ]);
+
 
 const companyUpload = multer({
 
@@ -128,11 +148,7 @@ const companyUpload = multer({
 
   fileFilter: (req, file, cb) => {
 
-    if (
-      !allowedLogoTypes.has(
-        file.mimetype
-      )
-    ) {
+    if (!allowedLogoTypes.has(file.mimetype)) {
 
       return cb(
 
@@ -150,97 +166,84 @@ const companyUpload = multer({
 
 }).single("logo");
 
+
 // =====================================================
 // HANDLE COMPANY UPLOAD ERRORS
 // =====================================================
 
-function parseCompanyForm(
-  req,
-  res,
-  next
-) {
+function parseCompanyForm(req, res, next) {
 
-  companyUpload(
-    req,
-    res,
+  companyUpload(req, res, (error) => {
 
-    (error) => {
+    if (!error) {
 
-      if (!error) {
+      return next();
 
-        return next();
+    }
 
-      }
 
-      if (
-        error.code ===
-        "LIMIT_FILE_SIZE"
-      ) {
+    if (error.code === "LIMIT_FILE_SIZE") {
 
-        return res.status(400).json({
+      return res.status(400).json({
 
-          success: false,
+        success: false,
 
-          message:
-            "Logo size cannot exceed 2MB",
+        message: "Logo size cannot exceed 2MB",
 
-        });
+      });
 
-      }
+    }
 
-      if (
-        error.code ===
-        "LIMIT_UNEXPECTED_FILE"
-      ) {
 
-        return res.status(400).json({
-
-          success: false,
-
-          message:
-            "Only one logo file is allowed with field name logo",
-
-        });
-
-      }
-
-      if (
-        error.message ===
-        "Only JPG, PNG and WEBP images are allowed"
-      ) {
-
-        return res.status(400).json({
-
-          success: false,
-
-          message: error.message,
-
-        });
-
-      }
+    if (error.code === "LIMIT_UNEXPECTED_FILE") {
 
       return res.status(400).json({
 
         success: false,
 
         message:
-          "Invalid company form data",
+          "Only one logo file is allowed with field name logo",
 
       });
 
     }
 
-  );
+
+    if (
+      error.message ===
+      "Only JPG, PNG and WEBP images are allowed"
+    ) {
+
+      return res.status(400).json({
+
+        success: false,
+
+        message: error.message,
+
+      });
+
+    }
+
+
+    return res.status(400).json({
+
+      success: false,
+
+      message: "Invalid company form data",
+
+    });
+
+  });
 
 }
+
 
 // =====================================================
 // CONFIGURATION CHECK
 // =====================================================
 
-router.use(
-  controller.configured
-);
+router.use(controller.configured);
+
 
 // =====================================================
 // LOGIN
@@ -254,13 +257,13 @@ router.post(
 
 );
 
+
 // =====================================================
 // AUTHENTICATION REQUIRED
 // =====================================================
 
-router.use(
-  controller.auth
-);
+router.use(controller.auth);
+
 
 // =====================================================
 // GET LOGGED IN USER DETAILS
@@ -276,6 +279,7 @@ router.get("/me", (req, res) => {
 
 });
 
+
 // =====================================================
 // EMPLOYEE DASHBOARD
 // =====================================================
@@ -287,6 +291,7 @@ router.get(
   controller.getDashboard
 
 );
+
 
 // =====================================================
 // EMPLOYEE INVENTORY
@@ -300,6 +305,7 @@ router.get(
 
 );
 
+
 // =====================================================
 // STORE RFQ TAB
 // =====================================================
@@ -311,6 +317,7 @@ router.get(
   getStoreRFQs
 
 );
+
 
 // =====================================================
 // STORE GRN TAB
@@ -324,6 +331,7 @@ router.get(
 
 );
 
+
 // =====================================================
 // STORE PURCHASE TAB
 // =====================================================
@@ -335,6 +343,7 @@ router.get(
   getStorePurchases
 
 );
+
 
 // =====================================================
 // EXPORT STORE PURCHASE HISTORY
@@ -348,6 +357,7 @@ router.get(
 
 );
 
+
 // =====================================================
 // SINGLE PURCHASE INVOICE DETAILS
 // =====================================================
@@ -359,6 +369,7 @@ router.get(
   getPurchaseInvoice
 
 );
+
 
 // =====================================================
 // SUPER ADMIN ACCESS ONLY
@@ -378,8 +389,7 @@ router.use((req, res, next) => {
 
       success: false,
 
-      message:
-        "Access denied. Super Admin only",
+      message: "Access denied. Super Admin only",
 
     });
 
@@ -389,9 +399,120 @@ router.use((req, res, next) => {
 
 });
 
+
+// =====================================================
+// SUPER ADMIN SALES ROUTER
+// =====================================================
+
+const adminSales = express.Router();
+
+
+// =====================================================
+// 1. SUPER ADMIN STORE SALES DASHBOARD
+// =====================================================
+
+adminSales.get(
+
+  "/admin/stores/:branchId/sales",
+
+  superAdminV3.adminStoreSales
+
+);
+
+
+// =====================================================
+// 2. SUPER ADMIN STORE SALES ORDER DETAILS
+// =====================================================
+
+adminSales.get(
+
+  "/admin/stores/:branchId/sales/orders/:id",
+
+  superAdminV3.adminStoreSalesOrder
+
+);
+
+
+// =====================================================
+// 3. SUPER ADMIN GLOBAL SALES DASHBOARD
+// =====================================================
+
+adminSales.get(
+
+  "/admin/sales-dashboard",
+
+  superAdminV3.getAdminSalesDashboard
+
+);
+
+
+// =====================================================
+// 4. SINGLE SALES ORDER COMPLETE DETAILS
+// =====================================================
+
+adminSales.get(
+
+  "/admin/sales-orders/:id/details",
+
+  superAdminV3.adminStoreSalesOrder
+
+);
+
+
+// =====================================================
+// 5. SUPER ADMIN SALES OVERVIEW
+// ALL COMPANIES + STORES + CUSTOMERS
+// =====================================================
+
+adminSales.get(
+
+  "/admin/overview",
+
+  superAdminV3.salesScreen
+
+);
+
+
+// =====================================================
+// 6. CUSTOMER WISE SALES ORDERS
+// EXPANDED CUSTOMER ROW
+// =====================================================
+
+adminSales.get(
+
+  "/admin/overview/orders",
+
+  superAdminV3.salesScreen
+
+);
+
+
+// =====================================================
+// 7. COMPLETE SALES ORDER DETAILS
+// SO + PRODUCTS + PL + DC + INVOICES
+// =====================================================
+
+adminSales.get(
+
+  "/admin/overview/orders/:id",
+
+  superAdminV3.salesScreenDetails
+
+);
+
+
+// =====================================================
+// REGISTER SUPER ADMIN SALES ROUTER
+// BASE URL = /sql/v3/sales
+// =====================================================
+
+router.use("/sales", adminSales);
+
+
 // =====================================================
 // COMPANY MANAGEMENT
 // =====================================================
+
 
 // CREATE COMPANY WITH LOGO UPLOAD
 
@@ -405,6 +526,7 @@ router.post(
 
 );
 
+
 // GET ALL COMPANIES
 
 router.get(
@@ -414,6 +536,7 @@ router.get(
   controller.companies
 
 );
+
 
 // =====================================================
 // COMPANY DASHBOARD
@@ -427,11 +550,9 @@ router.get(
 
 );
 
+
 // =====================================================
-// COMPANY PURCHASE HISTORY — NEW
-// =====================================================
-// Company-level vendor-wise purchase history.
-// Includes all stores of the selected company.
+// COMPANY PURCHASE HISTORY
 // =====================================================
 
 router.get(
@@ -442,8 +563,9 @@ router.get(
 
 );
 
+
 // =====================================================
-// EXPORT COMPANY PURCHASE HISTORY — NEW
+// EXPORT COMPANY PURCHASE HISTORY
 // =====================================================
 
 router.get(
@@ -453,6 +575,7 @@ router.get(
   exportCompanyPurchases
 
 );
+
 
 // =====================================================
 // STORE OVERVIEW
@@ -466,6 +589,7 @@ router.get(
 
 );
 
+
 // =====================================================
 // SINGLE STORE DETAIL OVERVIEW
 // =====================================================
@@ -477,6 +601,7 @@ router.get(
   getStoreDetailOverview
 
 );
+
 
 // =====================================================
 // STORE INVENTORY TAB
@@ -490,9 +615,11 @@ router.get(
 
 );
 
+
 // =====================================================
 // STORE MANAGEMENT
 // =====================================================
+
 
 // CREATE STORE
 
@@ -504,6 +631,7 @@ router.post(
 
 );
 
+
 // CREATE STORE INSIDE COMPANY
 
 router.post(
@@ -513,6 +641,7 @@ router.post(
   controller.createStore
 
 );
+
 
 // GET COMPANY WISE STORES
 
@@ -524,9 +653,11 @@ router.get(
 
 );
 
+
 // =====================================================
 // EMPLOYEE MANAGEMENT
 // =====================================================
+
 
 // CREATE EMPLOYEE
 
@@ -538,6 +669,7 @@ router.post(
 
 );
 
+
 // CREATE EMPLOYEE INSIDE COMPANY AND STORE
 
 router.post(
@@ -548,6 +680,7 @@ router.post(
 
 );
 
+
 // GET STORE WISE EMPLOYEES
 
 router.get(
@@ -557,6 +690,7 @@ router.get(
   controller.employees
 
 );
+
 
 // =====================================================
 // UPDATE EMPLOYEE PERMISSIONS
@@ -570,6 +704,7 @@ router.patch(
 
 );
 
+
 // =====================================================
 // GET SINGLE EMPLOYEE
 // =====================================================
@@ -582,6 +717,7 @@ router.get(
 
 );
 
+
 // =====================================================
 // UPDATE EMPLOYEE
 // =====================================================
@@ -593,6 +729,7 @@ router.patch(
   controller.updateEmployee
 
 );
+
 
 // =====================================================
 // EXPORT ROUTER
