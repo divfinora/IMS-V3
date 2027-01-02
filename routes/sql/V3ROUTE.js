@@ -2,7 +2,10 @@ const express = require("express");
 const multer = require("multer");
 
 const router = express.Router();
-
+const {
+  downloadDocumentPdf,
+} = require(
+  "../../controllers/sqlbase/V3/documentPdfController"
 // =====================================================
 // MAIN CONTROLLER
 // =====================================================
@@ -593,7 +596,15 @@ router.patch(
   controller.updateEmployee
 
 );
+// =====================================================
+// COMMON DOCUMENT PDF DOWNLOAD
+// RFQ / GRN / SALES INVOICE
+// =====================================================
 
+router.get(
+  "/companies/:companyId/stores/:branchId/documents/:type/:id/pdf",
+  downloadDocumentPdf
+);
 // =====================================================
 // EXPORT ROUTER
 // =====================================================
