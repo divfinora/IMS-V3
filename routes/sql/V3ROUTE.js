@@ -22,6 +22,17 @@ const {
 );
 
 // =====================================================
+// COMPANY PURCHASE CONTROLLER
+// =====================================================
+
+const {
+  getCompanyPurchases,
+  exportCompanyPurchases,
+} = require(
+  "../../controllers/sqlbase/V3/companyPurchaseController"
+);
+
+// =====================================================
 // STORE OVERVIEW
 // =====================================================
 
@@ -84,13 +95,17 @@ const {
 );
 
 // =====================================================
-// COMPANY LOGO MULTIPART MIDDLEWARE — NEW
+// COMPANY LOGO MULTIPART MIDDLEWARE
 // =====================================================
 
 const allowedLogoTypes = new Set([
+
   "image/jpeg",
+
   "image/png",
+
   "image/webp",
+
 ]);
 
 const companyUpload = multer({
@@ -113,12 +128,18 @@ const companyUpload = multer({
 
   fileFilter: (req, file, cb) => {
 
-    if (!allowedLogoTypes.has(file.mimetype)) {
+    if (
+      !allowedLogoTypes.has(
+        file.mimetype
+      )
+    ) {
 
       return cb(
+
         new Error(
           "Only JPG, PNG and WEBP images are allowed"
         )
+
       );
 
     }
@@ -133,65 +154,83 @@ const companyUpload = multer({
 // HANDLE COMPANY UPLOAD ERRORS
 // =====================================================
 
-function parseCompanyForm(req, res, next) {
+function parseCompanyForm(
+  req,
+  res,
+  next
+) {
 
-  companyUpload(req, res, (error) => {
+  companyUpload(
+    req,
+    res,
 
-    if (!error) {
+    (error) => {
 
-      return next();
+      if (!error) {
 
-    }
+        return next();
 
-    if (error.code === "LIMIT_FILE_SIZE") {
+      }
 
-      return res.status(400).json({
+      if (
+        error.code ===
+        "LIMIT_FILE_SIZE"
+      ) {
 
-        success: false,
+        return res.status(400).json({
 
-        message: "Logo size cannot exceed 2MB",
+          success: false,
 
-      });
+          message:
+            "Logo size cannot exceed 2MB",
 
-    }
+        });
 
-    if (error.code === "LIMIT_UNEXPECTED_FILE") {
+      }
+
+      if (
+        error.code ===
+        "LIMIT_UNEXPECTED_FILE"
+      ) {
+
+        return res.status(400).json({
+
+          success: false,
+
+          message:
+            "Only one logo file is allowed with field name logo",
+
+        });
+
+      }
+
+      if (
+        error.message ===
+        "Only JPG, PNG and WEBP images are allowed"
+      ) {
+
+        return res.status(400).json({
+
+          success: false,
+
+          message: error.message,
+
+        });
+
+      }
 
       return res.status(400).json({
 
         success: false,
 
         message:
-          "Only one logo file is allowed with field name logo",
+          "Invalid company form data",
 
       });
 
     }
 
-    if (
-      error.message ===
-      "Only JPG, PNG and WEBP images are allowed"
-    ) {
-
-      return res.status(400).json({
-
-        success: false,
-
-        message: error.message,
-
-      });
-
-    }
-
-    return res.status(400).json({
-
-      success: false,
-
-      message: "Invalid company form data",
-
-    });
-
-  });
+  );
 
 }
 
@@ -199,22 +238,29 @@ function parseCompanyForm(req, res, next) {
 // CONFIGURATION CHECK
 // =====================================================
 
-router.use(controller.configured);
+router.use(
+  controller.configured
+);
 
 // =====================================================
 // LOGIN
 // =====================================================
 
 router.post(
+
   "/login",
+
   controller.login
+
 );
 
 // =====================================================
 // AUTHENTICATION REQUIRED
 // =====================================================
 
-router.use(controller.auth);
+router.use(
+  controller.auth
+);
 
 // =====================================================
 // GET LOGGED IN USER DETAILS
@@ -235,8 +281,11 @@ router.get("/me", (req, res) => {
 // =====================================================
 
 router.get(
+
   "/dashboard-USER",
+
   controller.getDashboard
+
 );
 
 // =====================================================
@@ -244,8 +293,11 @@ router.get(
 // =====================================================
 
 router.get(
+
   "/inventory-USER",
+
   controller.getInventory
+
 );
 
 // =====================================================
@@ -253,8 +305,11 @@ router.get(
 // =====================================================
 
 router.get(
+
   "/companies/:companyId/stores/:branchId/rfqs",
+
   getStoreRFQs
+
 );
 
 // =====================================================
@@ -262,8 +317,11 @@ router.get(
 // =====================================================
 
 router.get(
+
   "/companies/:companyId/stores/:branchId/grns",
+
   getStoreGRNs
+
 );
 
 // =====================================================
@@ -271,26 +329,35 @@ router.get(
 // =====================================================
 
 router.get(
+
   "/companies/:companyId/stores/:branchId/purchases",
+
   getStorePurchases
+
 );
 
 // =====================================================
-// EXPORT PURCHASE HISTORY
+// EXPORT STORE PURCHASE HISTORY
 // =====================================================
 
 router.get(
+
   "/companies/:companyId/stores/:branchId/purchases/export",
+
   exportStorePurchases
+
 );
 
 // =====================================================
-// SINGLE PURCHASE INVOICE
+// SINGLE PURCHASE INVOICE DETAILS
 // =====================================================
 
 router.get(
+
   "/companies/:companyId/stores/:branchId/purchases/invoices/:grnId",
+
   getPurchaseInvoice
+
 );
 
 // =====================================================
@@ -300,15 +367,19 @@ router.get(
 router.use((req, res, next) => {
 
   if (
+
     req.user?.role !== "super_admin" ||
+
     req.user.is_active === false
+
   ) {
 
     return res.status(403).json({
 
       success: false,
 
-      message: "Access denied. Super Admin only",
+      message:
+        "Access denied. Super Admin only",
 
     });
 
@@ -322,19 +393,26 @@ router.use((req, res, next) => {
 // COMPANY MANAGEMENT
 // =====================================================
 
-// CREATE COMPANY — FIXED MULTIPART ROUTE
+// CREATE COMPANY WITH LOGO UPLOAD
 
 router.post(
+
   "/companies",
+
   parseCompanyForm,
+
   controller.createCompany
+
 );
 
 // GET ALL COMPANIES
 
 router.get(
+
   "/companies",
+
   controller.companies
+
 );
 
 // =====================================================
@@ -342,8 +420,38 @@ router.get(
 // =====================================================
 
 router.get(
+
   "/companies/:companyId/dashboard",
+
   getCompanyDashboard
+
+);
+
+// =====================================================
+// COMPANY PURCHASE HISTORY — NEW
+// =====================================================
+// Company-level vendor-wise purchase history.
+// Includes all stores of the selected company.
+// =====================================================
+
+router.get(
+
+  "/companies/:companyId/purchases",
+
+  getCompanyPurchases
+
+);
+
+// =====================================================
+// EXPORT COMPANY PURCHASE HISTORY — NEW
+// =====================================================
+
+router.get(
+
+  "/companies/:companyId/purchases/export",
+
+  exportCompanyPurchases
+
 );
 
 // =====================================================
@@ -351,8 +459,11 @@ router.get(
 // =====================================================
 
 router.get(
+
   "/companies/:companyId/store-overview",
+
   getStoreOverview
+
 );
 
 // =====================================================
@@ -360,8 +471,11 @@ router.get(
 // =====================================================
 
 router.get(
+
   "/companies/:companyId/stores/:branchId/overview",
+
   getStoreDetailOverview
+
 );
 
 // =====================================================
@@ -369,8 +483,11 @@ router.get(
 // =====================================================
 
 router.get(
+
   "/companies/:companyId/stores/:branchId/inventory",
+
   getStoreInventory
+
 );
 
 // =====================================================
@@ -380,22 +497,31 @@ router.get(
 // CREATE STORE
 
 router.post(
+
   "/stores",
+
   controller.createStore
+
 );
 
 // CREATE STORE INSIDE COMPANY
 
 router.post(
+
   "/companies/:companyId/stores",
+
   controller.createStore
+
 );
 
 // GET COMPANY WISE STORES
 
 router.get(
+
   "/companies/:companyId/stores",
+
   controller.stores
+
 );
 
 // =====================================================
@@ -405,22 +531,31 @@ router.get(
 // CREATE EMPLOYEE
 
 router.post(
+
   "/employees",
+
   controller.createEmployee
+
 );
 
 // CREATE EMPLOYEE INSIDE COMPANY AND STORE
 
 router.post(
+
   "/companies/:companyId/stores/:branchId/employees",
+
   controller.createEmployee
+
 );
 
 // GET STORE WISE EMPLOYEES
 
 router.get(
+
   "/stores/:branchId/employees",
+
   controller.employees
+
 );
 
 // =====================================================
@@ -428,8 +563,11 @@ router.get(
 // =====================================================
 
 router.patch(
+
   "/stores/:branchId/employees/:userId/permissions",
+
   controller.updatePermissions
+
 );
 
 // =====================================================
@@ -437,8 +575,11 @@ router.patch(
 // =====================================================
 
 router.get(
+
   "/stores/:branchId/employees/:userId",
+
   controller.getEmployee
+
 );
 
 // =====================================================
@@ -446,8 +587,11 @@ router.get(
 // =====================================================
 
 router.patch(
+
   "/stores/:branchId/employees/:userId",
+
   controller.updateEmployee
+
 );
 
 // =====================================================
